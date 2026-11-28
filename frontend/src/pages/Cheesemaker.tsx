@@ -11,6 +11,8 @@ interface CheesemakerProps {
     walletRoles: string[];
 }
 
+type RequiredRole = "Cheesemaker" | "Admin";
+
 export default function Cheesemaker({
                                         account,
                                         isSepolia,
@@ -32,12 +34,15 @@ export default function Cheesemaker({
     const [humidity, setHumidity] = useState("");
 
     const [completionCheeseId, setCompletionCheeseId] = useState("");
+    const [testingCheeseId, setTestingCheeseId] = useState("");
 
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [message, setMessage] = useState("");
     const [messageType, setMessageType] = useState("");
 
     const hasRole = walletRoles.includes("Cheesemaker");
+    const hasAdminRole = walletRoles.includes("Admin");
+    const hasPageAccess = hasRole || hasAdminRole;
 
     function showMessage(text: string, type: string) {
         setMessage(text);
@@ -78,7 +83,8 @@ export default function Cheesemaker({
 
     async function handleTransaction(
         operation: (contract: Contract) => Promise<unknown>,
-        successMessage: string
+        successMessage: string,
+        requiredRole: RequiredRole = "Cheesemaker"
     ) {
         try {
             if (!account) {
@@ -89,9 +95,14 @@ export default function Cheesemaker({
                 throw new Error("Please switch to the Sepolia network.");
             }
 
-            if (!hasRole) {
+            const hasRequiredRole =
+                requiredRole === "Admin"
+                    ? hasAdminRole
+                    : hasRole;
+
+            if (!hasRequiredRole) {
                 throw new Error(
-                    "Your wallet does not have the Cheesemaker role."
+                    `Your wallet does not have the ${requiredRole} role.`
                 );
             }
 
@@ -287,6 +298,32 @@ export default function Cheesemaker({
         }
     }
 
+    async function skipAgingForTesting(
+        event: React.FormEvent<HTMLFormElement>
+    ) {
+        event.preventDefault();
+
+        try {
+            validateBytes32(testingCheeseId, "Cheese ID");
+
+            const success = await handleTransaction(
+                (contract) =>
+                    contract.skipAgingForTesting(testingCheeseId),
+                "Ageing skipped successfully. The cheese batch is now marked as completed.",
+                "Admin"
+            );
+
+            if (success) {
+                setTestingCheeseId("");
+            }
+        } catch (error) {
+            showMessage(
+                error instanceof Error ? error.message : "Invalid form data.",
+                "error"
+            );
+        }
+    }
+
     if (!account) {
         return (
             <section className="content">
@@ -321,7 +358,7 @@ export default function Cheesemaker({
         );
     }
 
-    if (!hasRole) {
+    if (!hasPageAccess) {
         return (
             <section className="content">
                 <div className="content-heading">
@@ -332,7 +369,10 @@ export default function Cheesemaker({
 
                 <div className="panel placeholder-panel">
                     <h3>Access Restricted</h3>
-                    <p>Your connected wallet does not have the Cheesemaker role.</p>
+                    <p>
+                        Your connected wallet does not have the Cheesemaker
+                        or Administrator role.
+                    </p>
                 </div>
             </section>
         );
@@ -355,60 +395,277 @@ export default function Cheesemaker({
                 </div>
             )}
 
-            <div className="cheesemaker-grid">
+            {hasRole && (
+                <div className="cheesemaker-grid">
+                    <div className="panel management-panel">
+                        <div className="panel-header">
+                            <div>
+                                <span className="eyebrow">NEW PRODUCTION</span>
+                                <h3>Register Cheese</h3>
+                            </div>
+                        </div>
+
+                        <form className="management-form" onSubmit={registerCheese}>
+                            <div className="form-group">
+                                <label>Cheese Batch ID</label>
+                                <input
+                                    type="text"
+                                    value={cheeseId}
+                                    onChange={(e) => setCheeseId(e.target.value)}
+                                    placeholder="0x..."
+                                    required
+                                />
+                                <small>Enter a 32-byte hexadecimal ID.</small>
+                            </div>
+
+                            <div className="form-group">
+                                <label>Milk Batch ID</label>
+                                <input
+                                    type="text"
+                                    value={milkBatchId}
+                                    onChange={(e) => setMilkBatchId(e.target.value)}
+                                    placeholder="0x..."
+                                    required
+                                />
+                                <small>Enter the source milk batch ID.</small>
+                            </div>
+
+                            <div className="form-group">
+                                <label>Cheese Type</label>
+                                <input
+                                    type="text"
+                                    value={cheeseType}
+                                    onChange={(e) => setCheeseType(e.target.value)}
+                                    placeholder="e.g. Cheddar"
+                                    required
+                                />
+                            </div>
+
+                            <div className="form-group">
+                                <label>Quantity (kg)</label>
+                                <input
+                                    type="number"
+                                    min="1"
+                                    step="1"
+                                    value={quantityKg}
+                                    onChange={(e) => setQuantityKg(e.target.value)}
+                                    placeholder="e.g. 50"
+                                    required
+                                />
+                            </div>
+
+                            <button
+                                type="submit"
+                                className="submit-button"
+                                disabled={isSubmitting}
+                            >
+                                Register Cheese Batch
+                            </button>
+                        </form>
+                    </div>
+
+                    <div className="panel management-panel">
+                        <div className="panel-header">
+                            <div>
+                                <span className="eyebrow">BATCH RECORDS</span>
+                                <h3>Look Up Cheese</h3>
+                            </div>
+                        </div>
+
+                        <form className="management-form" onSubmit={lookupCheese}>
+                            <div className="form-group">
+                                <label>Cheese Batch ID</label>
+                                <input
+                                    type="text"
+                                    value={lookupId}
+                                    onChange={(e) => setLookupId(e.target.value)}
+                                    placeholder="0x..."
+                                    required
+                                />
+                            </div>
+
+                            <button
+                                type="submit"
+                                className="submit-button"
+                                disabled={isSubmitting}
+                            >
+                                Look Up Batch
+                            </button>
+                        </form>
+
+                        {cheeseRecord !== null && (
+                            <div className="cheese-record">
+                                <h4>Retrieved Record</h4>
+                                <pre>
+                                    {JSON.stringify(
+                                        cheeseRecord,
+                                        (_, value) =>
+                                            typeof value === "bigint"
+                                                ? value.toString()
+                                                : value,
+                                        2
+                                    )}
+                                </pre>
+                            </div>
+                        )}
+                    </div>
+
+                    <div className="panel management-panel">
+                        <div className="panel-header">
+                            <div>
+                                <span className="eyebrow">AGEING MANAGEMENT</span>
+                                <h3>Start Ageing</h3>
+                            </div>
+                        </div>
+
+                        <form className="management-form" onSubmit={startAging}>
+                            <div className="form-group">
+                                <label>Cheese Batch ID</label>
+                                <input
+                                    type="text"
+                                    value={agingCheeseId}
+                                    onChange={(e) => setAgingCheeseId(e.target.value)}
+                                    placeholder="0x..."
+                                    required
+                                />
+                            </div>
+
+                            <div className="form-group">
+                                <label>Ageing Duration (days)</label>
+                                <input
+                                    type="number"
+                                    min="1"
+                                    step="1"
+                                    value={durationDays}
+                                    onChange={(e) => setDurationDays(e.target.value)}
+                                    placeholder="e.g. 90"
+                                    required
+                                />
+                            </div>
+
+                            <button
+                                type="submit"
+                                className="submit-button"
+                                disabled={isSubmitting}
+                            >
+                                Start Ageing
+                            </button>
+                        </form>
+                    </div>
+
+                    <div className="panel management-panel">
+                        <div className="panel-header">
+                            <div>
+                                <span className="eyebrow">STORAGE MANAGEMENT</span>
+                                <h3>Update Conditions</h3>
+                            </div>
+                        </div>
+
+                        <form className="management-form" onSubmit={updateStorage}>
+                            <div className="form-group">
+                                <label>Cheese Batch ID</label>
+                                <input
+                                    type="text"
+                                    value={storageCheeseId}
+                                    onChange={(e) => setStorageCheeseId(e.target.value)}
+                                    placeholder="0x..."
+                                    required
+                                />
+                            </div>
+
+                            <div className="form-group">
+                                <label>Temperature</label>
+                                <input
+                                    type="number"
+                                    step="1"
+                                    value={temperature}
+                                    onChange={(e) => setTemperature(e.target.value)}
+                                    placeholder="Temperature value"
+                                    required
+                                />
+                            </div>
+
+                            <div className="form-group">
+                                <label>Humidity</label>
+                                <input
+                                    type="number"
+                                    min="0"
+                                    step="1"
+                                    value={humidity}
+                                    onChange={(e) => setHumidity(e.target.value)}
+                                    placeholder="Humidity value"
+                                    required
+                                />
+                            </div>
+
+                            <button
+                                type="submit"
+                                className="submit-button"
+                                disabled={isSubmitting}
+                            >
+                                Update Storage Conditions
+                            </button>
+                        </form>
+                    </div>
+
+                    <div className="panel management-panel">
+                        <div className="panel-header">
+                            <div>
+                                <span className="eyebrow">PRODUCTION COMPLETION</span>
+                                <h3>Complete Ageing</h3>
+                            </div>
+                        </div>
+
+                        <form className="management-form" onSubmit={completeAging}>
+                            <div className="form-group">
+                                <label>Cheese Batch ID</label>
+                                <input
+                                    type="text"
+                                    value={completionCheeseId}
+                                    onChange={(e) => setCompletionCheeseId(e.target.value)}
+                                    placeholder="0x..."
+                                    required
+                                />
+                            </div>
+
+                            <button
+                                type="submit"
+                                className="submit-button"
+                                disabled={isSubmitting}
+                            >
+                                Complete Ageing
+                            </button>
+                        </form>
+                    </div>
+                </div>
+            )}
+
+            {hasAdminRole && (
                 <div className="panel management-panel">
                     <div className="panel-header">
                         <div>
-                            <span className="eyebrow">NEW PRODUCTION</span>
-                            <h3>Register Cheese</h3>
+                            <span className="eyebrow">ADMINISTRATOR TESTING</span>
+                            <h3>Skip Ageing</h3>
                         </div>
                     </div>
 
-                    <form className="management-form" onSubmit={registerCheese}>
+                    <p>
+                        Testing function: mark an existing cheese batch as
+                        having completed its ageing process without waiting
+                        for the configured ageing duration.
+                    </p>
+
+                    <form
+                        className="management-form"
+                        onSubmit={skipAgingForTesting}
+                    >
                         <div className="form-group">
                             <label>Cheese Batch ID</label>
                             <input
                                 type="text"
-                                value={cheeseId}
-                                onChange={(e) => setCheeseId(e.target.value)}
+                                value={testingCheeseId}
+                                onChange={(e) => setTestingCheeseId(e.target.value)}
                                 placeholder="0x..."
-                                required
-                            />
-                            <small>Enter a 32-byte hexadecimal ID.</small>
-                        </div>
-
-                        <div className="form-group">
-                            <label>Milk Batch ID</label>
-                            <input
-                                type="text"
-                                value={milkBatchId}
-                                onChange={(e) => setMilkBatchId(e.target.value)}
-                                placeholder="0x..."
-                                required
-                            />
-                            <small>Enter the source milk batch ID.</small>
-                        </div>
-
-                        <div className="form-group">
-                            <label>Cheese Type</label>
-                            <input
-                                type="text"
-                                value={cheeseType}
-                                onChange={(e) => setCheeseType(e.target.value)}
-                                placeholder="e.g. Cheddar"
-                                required
-                            />
-                        </div>
-
-                        <div className="form-group">
-                            <label>Quantity (kg)</label>
-                            <input
-                                type="number"
-                                min="1"
-                                step="1"
-                                value={quantityKg}
-                                onChange={(e) => setQuantityKg(e.target.value)}
-                                placeholder="e.g. 50"
                                 required
                             />
                         </div>
@@ -418,185 +675,11 @@ export default function Cheesemaker({
                             className="submit-button"
                             disabled={isSubmitting}
                         >
-                            Register Cheese Batch
+                            {isSubmitting ? "Processing..." : "Skip Ageing (Testing)"}
                         </button>
                     </form>
                 </div>
-
-                <div className="panel management-panel">
-                    <div className="panel-header">
-                        <div>
-                            <span className="eyebrow">BATCH RECORDS</span>
-                            <h3>Look Up Cheese</h3>
-                        </div>
-                    </div>
-
-                    <form className="management-form" onSubmit={lookupCheese}>
-                        <div className="form-group">
-                            <label>Cheese Batch ID</label>
-                            <input
-                                type="text"
-                                value={lookupId}
-                                onChange={(e) => setLookupId(e.target.value)}
-                                placeholder="0x..."
-                                required
-                            />
-                        </div>
-
-                        <button
-                            type="submit"
-                            className="submit-button"
-                            disabled={isSubmitting}
-                        >
-                            Look Up Batch
-                        </button>
-                    </form>
-
-                    {cheeseRecord !== null && (
-                        <div className="cheese-record">
-                            <h4>Retrieved Record</h4>
-                            <pre>
-                                {JSON.stringify(
-                                    cheeseRecord,
-                                    (_, value) =>
-                                        typeof value === "bigint"
-                                            ? value.toString()
-                                            : value,
-                                    2
-                                )}
-                            </pre>
-                        </div>
-                    )}
-                </div>
-
-                <div className="panel management-panel">
-                    <div className="panel-header">
-                        <div>
-                            <span className="eyebrow">AGEING MANAGEMENT</span>
-                            <h3>Start Ageing</h3>
-                        </div>
-                    </div>
-
-                    <form className="management-form" onSubmit={startAging}>
-                        <div className="form-group">
-                            <label>Cheese Batch ID</label>
-                            <input
-                                type="text"
-                                value={agingCheeseId}
-                                onChange={(e) => setAgingCheeseId(e.target.value)}
-                                placeholder="0x..."
-                                required
-                            />
-                        </div>
-
-                        <div className="form-group">
-                            <label>Ageing Duration (days)</label>
-                            <input
-                                type="number"
-                                min="1"
-                                step="1"
-                                value={durationDays}
-                                onChange={(e) => setDurationDays(e.target.value)}
-                                placeholder="e.g. 90"
-                                required
-                            />
-                        </div>
-
-                        <button
-                            type="submit"
-                            className="submit-button"
-                            disabled={isSubmitting}
-                        >
-                            Start Ageing
-                        </button>
-                    </form>
-                </div>
-
-                <div className="panel management-panel">
-                    <div className="panel-header">
-                        <div>
-                            <span className="eyebrow">STORAGE MANAGEMENT</span>
-                            <h3>Update Conditions</h3>
-                        </div>
-                    </div>
-
-                    <form className="management-form" onSubmit={updateStorage}>
-                        <div className="form-group">
-                            <label>Cheese Batch ID</label>
-                            <input
-                                type="text"
-                                value={storageCheeseId}
-                                onChange={(e) => setStorageCheeseId(e.target.value)}
-                                placeholder="0x..."
-                                required
-                            />
-                        </div>
-
-                        <div className="form-group">
-                            <label>Temperature</label>
-                            <input
-                                type="number"
-                                step="1"
-                                value={temperature}
-                                onChange={(e) => setTemperature(e.target.value)}
-                                placeholder="Temperature value"
-                                required
-                            />
-                        </div>
-
-                        <div className="form-group">
-                            <label>Humidity</label>
-                            <input
-                                type="number"
-                                min="0"
-                                step="1"
-                                value={humidity}
-                                onChange={(e) => setHumidity(e.target.value)}
-                                placeholder="Humidity value"
-                                required
-                            />
-                        </div>
-
-                        <button
-                            type="submit"
-                            className="submit-button"
-                            disabled={isSubmitting}
-                        >
-                            Update Storage Conditions
-                        </button>
-                    </form>
-                </div>
-
-                <div className="panel management-panel">
-                    <div className="panel-header">
-                        <div>
-                            <span className="eyebrow">PRODUCTION COMPLETION</span>
-                            <h3>Complete Ageing</h3>
-                        </div>
-                    </div>
-
-                    <form className="management-form" onSubmit={completeAging}>
-                        <div className="form-group">
-                            <label>Cheese Batch ID</label>
-                            <input
-                                type="text"
-                                value={completionCheeseId}
-                                onChange={(e) => setCompletionCheeseId(e.target.value)}
-                                placeholder="0x..."
-                                required
-                            />
-                        </div>
-
-                        <button
-                            type="submit"
-                            className="submit-button"
-                            disabled={isSubmitting}
-                        >
-                            Complete Ageing
-                        </button>
-                    </form>
-                </div>
-            </div>
+            )}
         </section>
     );
 }

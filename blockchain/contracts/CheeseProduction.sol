@@ -12,6 +12,11 @@ interface ICheeseRoleManager {
     view
     returns (bytes32);
 
+    function DEFAULT_ADMIN_ROLE()
+    external
+    view
+    returns (bytes32);
+
     function hasRole(
         bytes32 role,
         address account
@@ -109,6 +114,17 @@ contract CheeseProduction {
         _;
     }
 
+    modifier onlyAdmin() {
+        require(
+            roleManager.hasRole(
+                roleManager.DEFAULT_ADMIN_ROLE(),
+                msg.sender
+            ),
+            "Not an authorised administrator"
+        );
+        _;
+    }
+
     // Register cheese production.
     function registerCheese(
         bytes32 cheeseId,
@@ -167,7 +183,7 @@ contract CheeseProduction {
         );
     }
 
-    //Start cheese aging
+    // Start cheese aging.
     function startAging(
         bytes32 cheeseId,
         uint256 durationDays
@@ -205,9 +221,9 @@ contract CheeseProduction {
     }
 
     /**
-     * Record aging storage conditions
-     * Temperature is stored in tenths of a degree Celsius
-     * Humidity is stored as a percentage (0-100)
+     * Record aging storage conditions.
+     * Temperature is stored in tenths of a degree Celsius.
+     * Humidity is stored as a percentage (0-100).
      */
     function updateStorageConditions(
         bytes32 cheeseId,
@@ -251,7 +267,7 @@ contract CheeseProduction {
         );
     }
 
-    //Mark cheese aging as completed.
+    // Mark cheese aging as completed after the required duration.
     function completeAging(
         bytes32 cheeseId
     )
@@ -289,7 +305,36 @@ contract CheeseProduction {
         emit AgingCompleted(cheeseId);
     }
 
-    //Retrieve cheese production and aging information
+    /**
+     * TESTING ONLY:
+     * Allows an administrator to skip the aging period.
+     */
+    function skipAgingForTesting(
+        bytes32 cheeseId
+    )
+    external
+    onlyAdmin
+    {
+        Cheese storage cheese = cheeses[cheeseId];
+
+        require(cheese.exists, "Cheese not found");
+
+        require(
+            cheese.agingStartDate != 0,
+            "Aging has not started"
+        );
+
+        require(
+            !cheese.agingCompleted,
+            "Already completed"
+        );
+
+        cheese.agingCompleted = true;
+
+        emit AgingCompleted(cheeseId);
+    }
+
+    // Retrieve cheese production and aging information.
     function getCheese(
         bytes32 cheeseId
     )
