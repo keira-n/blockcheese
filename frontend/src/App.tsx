@@ -14,7 +14,7 @@ import Sidebar from "./components/Sidebar";
 import Topbar from "./components/Topbar";
 import Admin from "./pages/Admin";
 import Dashboard from "./pages/Dashboard";
-import PlaceholderPage from "./pages/PlaceholderPage"
+import PlaceholderPage from "./pages/PlaceholderPage";
 import Farmer from "./pages/Farmer";
 import Cheesemaker from "./pages/Cheesemaker";
 import Distributor from "./pages/Distributor";
@@ -68,7 +68,7 @@ function App() {
             chainId.startsWith("0x") ? 16 : 10
         ) === Number(SEPOLIA_CHAIN_ID);
 
-    // Detect an existing wallet connection and listen for changes.
+    // Detect existing wallet connection and listen for changes.
     useEffect(() => {
         if (!ethereum) return;
 
@@ -83,6 +83,8 @@ function App() {
                 accounts.length > 0 ? accounts[0] : null
             );
 
+            setWalletRoles([]);
+            setRoleError("");
             setWalletError("");
         };
 
@@ -90,6 +92,8 @@ function App() {
             if (!mounted) return;
 
             setChainId(args[0] as string);
+            setWalletRoles([]);
+            setRoleError("");
             setWalletError("");
         };
 
@@ -142,7 +146,7 @@ function App() {
         };
     }, []);
 
-    // Connect MetaMask using the existing wallet helper.
+    // Connect to MetaMask or request access to another account.
     const handleConnectWallet = async () => {
         if (!ethereum) {
             setWalletError(
@@ -181,6 +185,62 @@ function App() {
         }
     };
 
+    // Explicitly allow users to choose another MetaMask account.
+    const handleChangeWallet = async () => {
+        if (!ethereum) {
+            setWalletError(
+                "MetaMask was not detected. Please install MetaMask."
+            );
+            return;
+        }
+
+        try {
+            setIsConnecting(true);
+            setWalletError("");
+
+            await ethereum.request({
+                method: "wallet_requestPermissions",
+                params: [
+                    { eth_accounts: {} }
+                ]
+            });
+
+            const accounts = await ethereum.request({
+                method: "eth_requestAccounts"
+            }) as string[];
+
+            if (!accounts || accounts.length === 0) {
+                setAccount(null);
+                setWalletRoles([]);
+                return;
+            }
+
+            setAccount(accounts[0]);
+            setWalletRoles([]);
+            setRoleError("");
+
+            const currentChain = await ethereum.request({
+                method: "eth_chainId"
+            }) as string;
+
+            setChainId(currentChain);
+        } catch (error) {
+            const walletError = error as { code?: number };
+
+            if (walletError.code === 4001) {
+                setWalletError(
+                    "Wallet change was cancelled."
+                );
+            } else {
+                setWalletError(
+                    "Unable to change wallet. Please try again in MetaMask."
+                );
+            }
+        } finally {
+            setIsConnecting(false);
+        }
+    };
+
     // Switch MetaMask to Ethereum Sepolia.
     const switchToSepolia = async () => {
         if (!ethereum) return;
@@ -211,11 +271,14 @@ function App() {
         }
     };
 
+    // Decide which wallet action to perform.
     const handleWalletClick = () => {
         if (!account) {
             handleConnectWallet();
         } else if (!isSepolia) {
             switchToSepolia();
+        } else {
+            handleChangeWallet();
         }
     };
 
@@ -264,25 +327,11 @@ function App() {
 
                 const detectedRoles: string[] = [];
 
-                if (isAdmin) {
-                    detectedRoles.push("Admin");
-                }
-
-                if (isFarmer) {
-                    detectedRoles.push("Farmer");
-                }
-
-                if (isCheesemaker) {
-                    detectedRoles.push("Cheesemaker");
-                }
-
-                if (isDistributor) {
-                    detectedRoles.push("Distributor");
-                }
-
-                if (isRetailer) {
-                    detectedRoles.push("Retailer");
-                }
+                if (isAdmin) detectedRoles.push("Admin");
+                if (isFarmer) detectedRoles.push("Farmer");
+                if (isCheesemaker) detectedRoles.push("Cheesemaker");
+                if (isDistributor) detectedRoles.push("Distributor");
+                if (isRetailer) detectedRoles.push("Retailer");
 
                 if (!cancelled) {
                     setWalletRoles(detectedRoles);
