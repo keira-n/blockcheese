@@ -1,4 +1,3 @@
-
 import { network } from "hardhat";
 import { mkdirSync, writeFileSync } from "node:fs";
 
@@ -8,9 +7,26 @@ async function main() {
 
     const [admin] = await ethers.getSigners();
     const networkInfo = await ethers.provider.getNetwork();
+    const balance = await ethers.provider.getBalance(admin.address);
 
     console.log("\n\x1b[94mDeploying BlockCheese...\n");
+    console.log("Network:", connection.networkName);
+    console.log("Chain ID:", networkInfo.chainId.toString());
     console.log("Admin wallet:", admin.address);
+    console.log("Wallet balance:", ethers.formatEther(balance), "ETH");
+
+    // Check network
+    if (
+        connection.networkName === "sepolia" &&
+        networkInfo.chainId !== 11155111n
+    ) {
+        throw new Error("Incorrect network. Expected Sepolia.");
+    }
+
+    // Check wallet balance
+    if (balance === 0n) {
+        throw new Error("Insufficient ETH balance for deployment.");
+    }
 
     // Deploy RoleManager
     const roleManager = await ethers.deployContract("RoleManager");
