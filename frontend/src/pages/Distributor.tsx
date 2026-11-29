@@ -18,6 +18,8 @@ interface DistributorProps {
     walletRoles: string[];
 }
 
+const API_BASE_URL = "http://localhost:5000";
+
 export default function Distributor({
                                         account,
                                         isSepolia,
@@ -79,7 +81,7 @@ export default function Distributor({
     async function handleTransaction(
         operation: (contract: Contract) => Promise<any>,
         successMessage: string
-    ) {
+    ): Promise<string | false> {
         try {
             if (!account) {
                 throw new Error("Connect your wallet first.");
@@ -102,12 +104,13 @@ export default function Distributor({
             const transaction = await operation(contract);
             const receipt = await transaction.wait();
 
-            if (!receipt) {
-                throw new Error("Transaction was not confirmed.");
+            if (!receipt || receipt.status !== 1) {
+                throw new Error("Transaction failed or was not confirmed.");
             }
 
             showMessage(successMessage, "success");
-            return true;
+
+            return transaction.hash;
         } catch (error) {
             showMessage(
                 error instanceof Error
@@ -126,7 +129,6 @@ export default function Distributor({
         event.preventDefault();
 
         try {
-            validateBytes32(shipmentId, "Shipment ID");
             validateBytes32(cheeseId, "Cheese batch ID");
 
             if (!isAddress(retailerAddress)) {
@@ -137,28 +139,98 @@ export default function Distributor({
                 throw new Error("Enter a shipment destination.");
             }
 
-            const success = await handleTransaction(
+            if (!account) {
+                throw new Error("Connect your wallet first.");
+            }
+
+            setIsSubmitting(true);
+            setMessage("");
+
+            // Generate a shipment ID through the backend.
+            const idResponse = await fetch(
+                `${API_BASE_URL}/api/ids/shipment`,
+                {
+                    method: "POST"
+                }
+            );
+
+            const idResult = await idResponse.json();
+
+            if (!idResponse.ok || !idResult.success || !idResult.data?.id) {
+                throw new Error(
+                    idResult.message || "Failed to generate shipment ID."
+                );
+            }
+
+            const generatedShipmentId = idResult.data.id;
+
+            validateBytes32(generatedShipmentId, "Generated shipment ID");
+            setShipmentId(generatedShipmentId);
+
+            setIsSubmitting(false);
+
+            // Register the shipment on the blockchain.
+            const transactionHash = await handleTransaction(
                 (contract) =>
                     contract.registerShipment(
-                        shipmentId,
+                        generatedShipmentId,
                         cheeseId,
                         retailerAddress,
                         destination.trim()
                     ),
-                "Shipment registered successfully."
+                "Shipment registered on the blockchain."
             );
 
-            if (success) {
-                setShipmentId("");
-                setCheeseId("");
-                setRetailerAddress("");
-                setDestination("");
+            if (!transactionHash) {
+                return;
             }
+
+            // Save the confirmed shipment in SQLite.
+            setIsSubmitting(true);
+
+            const saveResponse = await fetch(
+                `${API_BASE_URL}/api/shipments`,
+                {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json"
+                    },
+                    body: JSON.stringify({
+                        id: generatedShipmentId,
+                        cheeseId,
+                        distributorAddress: account,
+                        retailerAddress,
+                        destination: destination.trim(),
+                        transactionHash
+                    })
+                }
+            );
+
+            const saveResult = await saveResponse.json();
+
+            if (!saveResponse.ok || !saveResult.success) {
+                throw new Error(
+                    `Blockchain registration succeeded, but saving the shipment to the database failed. Shipment ID: ${generatedShipmentId}. Transaction: ${transactionHash}. ${saveResult.message || ""}`
+                );
+            }
+
+            showMessage(
+                `Shipment registered and saved successfully. Shipment ID: ${generatedShipmentId}`,
+                "success"
+            );
+
+            setCheeseId("");
+            setRetailerAddress("");
+            setDestination("");
         } catch (error) {
             showMessage(
-                error instanceof Error ? error.message : "Invalid form data.",
+                error instanceof Error
+                    ? error.message
+                    : "Unable to register shipment.",
                 "error"
             );
+        } finally {
+            setIsSubmitting(false);
         }
     }
 
@@ -277,11 +349,13 @@ export default function Distributor({
                             <input
                                 type="text"
                                 value={shipmentId}
-                                onChange={(e) => setShipmentId(e.target.value)}
-                                placeholder="0x..."
-                                required
+                                readOnly
+                                placeholder="Generated automatically"
                             />
-                            <small>Enter a 32-byte hexadecimal ID.</small>
+                            <small>
+                                Automatically generated when you register a
+                                shipment.
+                            </small>
                         </div>
 
                         <div className="form-group">
@@ -290,7 +364,7 @@ export default function Distributor({
                                 type="text"
                                 value={cheeseId}
                                 onChange={(e) => setCheeseId(e.target.value)}
-                                placeholder="0x..."
+                                placeholder="Enter cheese batch ID"
                                 required
                             />
                         </div>
@@ -324,7 +398,9 @@ export default function Distributor({
                             className="submit-button"
                             disabled={isSubmitting}
                         >
-                            Register Shipment
+                            {isSubmitting
+                                ? "Processing..."
+                                : "Register Shipment"}
                         </button>
                     </form>
                 </div>

@@ -12,6 +12,19 @@ interface FarmerProps {
     walletRoles: string[];
 }
 
+interface GeneratedIdResponse {
+    success: boolean;
+    id: string;
+    message?: string;
+}
+
+interface ApiResponse {
+    success: boolean;
+    message?: string;
+}
+
+const API_BASE_URL = "http://localhost:5000";
+
 function Farmer({
                     account,
                     isSepolia,
@@ -32,7 +45,7 @@ function Farmer({
     const isFarmer = walletRoles.includes("Farmer");
 
     const registerMilkBatch = async (
-        event: React.FormEvent<HTMLFormElement>
+        event: React.SubmitEvent<HTMLFormElement>
     ) => {
         event.preventDefault();
 
@@ -65,14 +78,6 @@ function Farmer({
             return;
         }
 
-        if (!/^0x[0-9a-fA-F]{64}$/.test(batchId.trim())) {
-            setMessage(
-                "Batch ID must be a valid 32-byte hexadecimal value starting with 0x."
-            );
-            setMessageType("error");
-            return;
-        }
-
         if (!origin.trim()) {
             setMessage("Please enter the milk origin.");
             setMessageType("error");
@@ -87,8 +92,13 @@ function Farmer({
 
         const quantity = Number(quantityLitres);
 
-        if (!Number.isFinite(quantity) || quantity <= 0) {
-            setMessage("Quantity must be greater than zero.");
+        if (
+            !Number.isSafeInteger(quantity) ||
+            quantity <= 0
+        ) {
+            setMessage(
+                "Quantity must be a positive whole number."
+            );
             setMessageType("error");
             return;
         }
@@ -97,21 +107,60 @@ function Farmer({
             new Date(`${collectionDate}T00:00:00`).getTime() / 1000
         );
 
-        if (!Number.isSafeInteger(dateTimestamp) || dateTimestamp <= 0) {
+        if (
+            !Number.isSafeInteger(dateTimestamp) ||
+            dateTimestamp <= 0
+        ) {
             setMessage("Please enter a valid collection date.");
             setMessageType("error");
             return;
         }
 
+        let generatedBatchId = "";
+        let transactionHash = "";
+        let blockchainConfirmed = false;
+
         try {
             setIsSubmitting(true);
+
+            // 1. Generate a unique batch ID through the backend.
+
+            setMessage("Generating a unique milk batch ID...");
+            setMessageType("success");
+
+            const idResponse = await fetch(
+                `${API_BASE_URL}/api/ids/milk`,
+                {
+                    method: "POST"
+                }
+            );
+
+            const idData =
+                await idResponse.json() as GeneratedIdResponse;
+
+            if (!idResponse.ok || !idData.success || !idData.id) {
+                throw new Error(
+                    idData.message || "Unable to generate a batch ID."
+                );
+            }
+
+            generatedBatchId = idData.id;
+
+            if (!/^0x[0-9a-fA-F]{64}$/.test(generatedBatchId)) {
+                throw new Error(
+                    "The backend returned an invalid batch ID."
+                );
+            }
+
+            setBatchId(generatedBatchId);
+
+            // 2. Connect to MetaMask and verify the account.
 
             const provider = new BrowserProvider(
                 window.ethereum as any
             );
 
             const signer = await provider.getSigner();
-
             const signerAddress = await signer.getAddress();
 
             if (
@@ -128,38 +177,92 @@ function Farmer({
                 signer
             );
 
-            const formattedBatchId = batchId.trim();
-
             const batchExists =
                 await milkBatchContract.milkBatchExists(
-                    formattedBatchId
+                    generatedBatchId
                 );
 
             if (batchExists) {
                 throw new Error(
-                    "A milk batch with this ID already exists."
+                    "The generated batch ID already exists on the blockchain. Please try again."
                 );
             }
 
+            // 3. Register the milk batch on Ethereum Sepolia.
+
+            setMessage(
+                "Please confirm the milk batch transaction in MetaMask..."
+            );
+
             const transaction =
                 await milkBatchContract.registerMilkBatch(
-                    formattedBatchId,
+                    generatedBatchId,
                     origin.trim(),
                     BigInt(dateTimestamp),
                     BigInt(quantity),
                     metadataURI.trim()
                 );
 
+            transactionHash = transaction.hash;
+
             setMessage(
                 "Transaction submitted. Waiting for blockchain confirmation..."
             );
-            setMessageType("success");
 
-            await transaction.wait();
+            const receipt = await transaction.wait();
+
+            if (!receipt || receipt.status !== 1) {
+                throw new Error(
+                    "The blockchain transaction failed."
+                );
+            }
+
+            blockchainConfirmed = true;
+
+            // 4. Save the confirmed batch to the SQLite database.
 
             setMessage(
-                `Milk batch ${formattedBatchId} was successfully registered.`
+                "Blockchain confirmed. Saving milk batch to the database..."
             );
+
+            const databaseResponse = await fetch(
+                `${API_BASE_URL}/api/milk-batches`,
+                {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json"
+                    },
+                    body: JSON.stringify({
+                        id: generatedBatchId,
+                        farmerAddress: signerAddress,
+                        origin: origin.trim(),
+                        productionDate: collectionDate,
+                        quantity,
+                        metadataUri: metadataURI.trim(),
+                        transactionHash
+                    })
+                }
+            );
+
+            const databaseData =
+                await databaseResponse.json() as ApiResponse;
+
+            if (
+                !databaseResponse.ok ||
+                !databaseData.success
+            ) {
+                throw new Error(
+                    databaseData.message ||
+                    "Unable to save the milk batch to the database."
+                );
+            }
+
+            // 5. Complete registration.
+
+            setMessage(
+                `Milk batch successfully registered!\nBatch ID: ${generatedBatchId}`
+            );
+
             setMessageType("success");
 
             setBatchId("");
@@ -167,6 +270,7 @@ function Farmer({
             setCollectionDate("");
             setQuantityLitres("");
             setMetadataURI("");
+
         } catch (error: any) {
             console.error(
                 "Milk batch registration failed:",
@@ -179,8 +283,16 @@ function Farmer({
                 error?.message ||
                 "Unable to register the milk batch.";
 
-            setMessage(errorMessage);
+            if (blockchainConfirmed) {
+                setMessage(
+                    `The milk batch was successfully registered on the blockchain, but its database record could not be saved.\n\nBatch ID: ${generatedBatchId}\nTransaction: ${transactionHash}\n\nDatabase error: ${errorMessage}`
+                );
+            } else {
+                setMessage(errorMessage);
+            }
+
             setMessageType("error");
+
         } finally {
             setIsSubmitting(false);
         }
@@ -243,24 +355,20 @@ function Farmer({
                     >
                         <div className="form-group">
                             <label htmlFor="batchId">
-                                Batch ID
+                                Generated Batch ID
                             </label>
 
                             <input
                                 id="batchId"
                                 type="text"
                                 value={batchId}
-                                onChange={(event) =>
-                                    setBatchId(event.target.value)
-                                }
-                                placeholder="0x..."
-                                maxLength={66}
-                                required
+                                placeholder="Automatically generated during registration"
+                                readOnly
                             />
 
                             <small>
-                                Enter a unique 32-byte hexadecimal ID
-                                beginning with 0x.
+                                A unique 32-byte hexadecimal ID
+                                will be generated automatically.
                             </small>
                         </div>
 
@@ -340,9 +448,8 @@ function Farmer({
                         {message && (
                             <div
                                 role="alert"
-                                className={`form-message ${
-                                    messageType
-                                }`}
+                                className={`form-message ${messageType}`}
+                                style={{ whiteSpace: "pre-line" }}
                             >
                                 {message}
                             </div>
@@ -354,7 +461,7 @@ function Farmer({
                             disabled={isSubmitting}
                         >
                             {isSubmitting
-                                ? "Processing Transaction..."
+                                ? "Processing Registration..."
                                 : "Register Milk Batch"}
                         </button>
                     </form>
