@@ -1,6 +1,7 @@
 import { useState } from "react";
+import type { SubmitEvent } from "react";
 import {
-    BrowserProvider,
+    JsonRpcProvider,
     Contract,
     isHexString
 } from "ethers";
@@ -32,10 +33,10 @@ interface ShipmentRecord {
     retail: any | null;
 }
 
-export default function Traceability({
-                                         account,
-                                         isSepolia
-                                     }: TraceabilityProps) {
+const SEPOLIA_RPC_URL =
+    "https://ethereum-sepolia-rpc.publicnode.com";
+
+export default function Traceability(_props: TraceabilityProps) {
     const [batchId, setBatchId] = useState("");
     const [traceRecord, setTraceRecord] = useState<TraceRecord | null>(null);
     const [shipments, setShipments] = useState<
@@ -52,37 +53,28 @@ export default function Traceability({
     }
 
     function validateBytes32(value: string) {
-        if (!isHexString(value, 32)) {
+        if (!isHexString(value.trim(), 32)) {
             throw new Error(
                 "Enter a valid 32-byte hexadecimal milk batch ID."
             );
         }
     }
 
-    async function traceBatch(event: React.SubmitEvent<HTMLFormElement>) {
+    async function traceBatch(event: SubmitEvent<HTMLFormElement>) {
         event.preventDefault();
 
         try {
-            validateBytes32(batchId);
+            const searchId = batchId.trim();
 
-            if (!account) {
-                throw new Error("Connect your wallet first.");
-            }
-
-            if (!isSepolia) {
-                throw new Error("Please switch to the Sepolia network.");
-            }
+            validateBytes32(searchId);
 
             setIsSearching(true);
             setTraceRecord(null);
             setShipments({});
             setMessage("");
 
-            if (!window.ethereum) {
-                throw new Error("Please install MetaMask.");
-            }
-
-            const provider = new BrowserProvider(window.ethereum);
+            // Connect to Sepolia using a public read-only RPC.
+            const provider = new JsonRpcProvider(SEPOLIA_RPC_URL);
 
             const milkContract = new Contract(
                 MILK_BATCH_ADDRESS,
@@ -109,17 +101,17 @@ export default function Traceability({
             );
 
             // 1. Retrieve the original milk batch.
-            const milk = await milkContract.getMilkBatch(batchId);
+            const milk = await milkContract.getMilkBatch(searchId);
 
             if (!milk.exists) {
                 throw new Error("Milk batch not found.");
             }
 
-            // 2. Find cheese batches registered using this milk batch.
+            // 2. Find cheese batches created from this milk batch.
             const cheeseFilter =
                 cheeseContract.filters.CheeseRegistered(
                     null,
-                    batchId
+                    searchId
                 );
 
             const cheeseEvents = await cheeseContract.queryFilter(
@@ -138,7 +130,7 @@ export default function Traceability({
                 (cheese: any) => cheese.exists
             );
 
-            // 3. Find shipments and match them to the cheese batches.
+            // 3. Retrieve shipment records for each cheese batch.
             const shipmentEvents = await distributionContract.queryFilter(
                 distributionContract.filters.ShipmentRegistered()
             );
@@ -177,7 +169,7 @@ export default function Traceability({
                                 retailRecord = record;
                             }
                         } catch {
-                            // A retail record may not exist yet.
+                            // No retail record has been registered yet.
                         }
 
                         return {
@@ -274,23 +266,16 @@ export default function Traceability({
                     <button
                         type="submit"
                         className="submit-button"
-                        disabled={isSearching || !account || !isSepolia}
+                        disabled={isSearching}
                     >
                         {isSearching ? "Tracing Batch..." : "Trace Product"}
                     </button>
                 </form>
 
-                {!account && (
-                    <p className="trace-hint">
-                        Connect your wallet to begin tracing.
-                    </p>
-                )}
-
-                {account && !isSepolia && (
-                    <p className="trace-hint">
-                        Switch to the Sepolia network to continue.
-                    </p>
-                )}
+                <p className="trace-hint">
+                    Public blockchain records can be viewed without
+                    connecting a wallet.
+                </p>
             </div>
 
             {message && (
@@ -302,6 +287,8 @@ export default function Traceability({
             {traceRecord && (
                 <div className="trace-results">
                     <div className="trace-timeline">
+
+                        {/* Stage 1: Farm collection */}
                         <div className="trace-stage">
                             <div className="trace-stage-marker">
                                 01
@@ -343,6 +330,7 @@ export default function Traceability({
                             </div>
                         </div>
 
+                        {/* Stage 2: Cheese production */}
                         <div className="trace-stage">
                             <div className="trace-stage-marker">
                                 02
@@ -372,58 +360,44 @@ export default function Traceability({
                                                     </h4>
 
                                                     <p>
-                                                        <strong>
-                                                            Cheese ID:
-                                                        </strong>{" "}
+                                                        <strong>Cheese ID:</strong>{" "}
                                                         {cheese.id}
                                                     </p>
 
                                                     <p>
-                                                        <strong>
-                                                            Cheesemaker:
-                                                        </strong>{" "}
+                                                        <strong>Cheesemaker:</strong>{" "}
                                                         {shortenAddress(
                                                             cheese.cheesemaker
                                                         )}
                                                     </p>
 
                                                     <p>
-                                                        <strong>
-                                                            Production Date:
-                                                        </strong>{" "}
+                                                        <strong>Production Date:</strong>{" "}
                                                         {formatDate(
                                                             cheese.productionDate
                                                         )}
                                                     </p>
 
                                                     <p>
-                                                        <strong>
-                                                            Quantity:
-                                                        </strong>{" "}
+                                                        <strong>Quantity:</strong>{" "}
                                                         {cheese.quantityKg.toString()}{" "}
                                                         kg
                                                     </p>
 
                                                     <p>
-                                                        <strong>
-                                                            Ageing:
-                                                        </strong>{" "}
+                                                        <strong>Ageing:</strong>{" "}
                                                         {cheese.agingCompleted
                                                             ? "Completed"
                                                             : "In progress"}
                                                     </p>
 
                                                     <p>
-                                                        <strong>
-                                                            Storage Temperature:
-                                                        </strong>{" "}
+                                                        <strong>Storage Temperature:</strong>{" "}
                                                         {cheese.storageTemperature.toString()}
                                                     </p>
 
                                                     <p>
-                                                        <strong>
-                                                            Storage Humidity:
-                                                        </strong>{" "}
+                                                        <strong>Storage Humidity:</strong>{" "}
                                                         {cheese.storageHumidity.toString()}
                                                     </p>
                                                 </div>
@@ -434,6 +408,7 @@ export default function Traceability({
                             </div>
                         </div>
 
+                        {/* Stage 3: Distribution */}
                         <div className="trace-stage">
                             <div className="trace-stage-marker">
                                 03
@@ -468,46 +443,35 @@ export default function Traceability({
                                                         key={`${cheese.id}-${index}`}
                                                     >
                                                         <h4>
-                                                            Shipment{" "}
-                                                            {index + 1}
+                                                            Shipment {index + 1}
                                                         </h4>
 
                                                         <p>
-                                                            <strong>
-                                                                Shipment ID:
-                                                            </strong>{" "}
+                                                            <strong>Shipment ID:</strong>{" "}
                                                             {record.shipment.shipmentId}
                                                         </p>
 
                                                         <p>
-                                                            <strong>
-                                                                Distributor:
-                                                            </strong>{" "}
+                                                            <strong>Distributor:</strong>{" "}
                                                             {shortenAddress(
                                                                 record.shipment.distributor
                                                             )}
                                                         </p>
 
                                                         <p>
-                                                            <strong>
-                                                                Retailer:
-                                                            </strong>{" "}
+                                                            <strong>Retailer:</strong>{" "}
                                                             {shortenAddress(
                                                                 record.shipment.retailer
                                                             )}
                                                         </p>
 
                                                         <p>
-                                                            <strong>
-                                                                Destination:
-                                                            </strong>{" "}
+                                                            <strong>Destination:</strong>{" "}
                                                             {record.shipment.destination}
                                                         </p>
 
                                                         <p>
-                                                            <strong>
-                                                                Dispatch Date:
-                                                            </strong>{" "}
+                                                            <strong>Dispatch Date:</strong>{" "}
                                                             {formatDate(
                                                                 record.shipment.dispatchDate
                                                             )}
@@ -521,6 +485,7 @@ export default function Traceability({
                             </div>
                         </div>
 
+                        {/* Stage 4: Retail */}
                         <div className="trace-stage">
                             <div className="trace-stage-marker">
                                 04
@@ -560,41 +525,31 @@ export default function Traceability({
                                                         </h4>
 
                                                         <p>
-                                                            <strong>
-                                                                Shipment ID:
-                                                            </strong>{" "}
+                                                            <strong>Shipment ID:</strong>{" "}
                                                             {record.retail.shipmentId}
                                                         </p>
 
                                                         <p>
-                                                            <strong>
-                                                                Retailer:
-                                                            </strong>{" "}
+                                                            <strong>Retailer:</strong>{" "}
                                                             {shortenAddress(
                                                                 record.retail.retailer
                                                             )}
                                                         </p>
 
                                                         <p>
-                                                            <strong>
-                                                                Quantity Received:
-                                                            </strong>{" "}
+                                                            <strong>Quantity Received:</strong>{" "}
                                                             {record.retail.quantityReceived.toString()}
                                                         </p>
 
                                                         <p>
-                                                            <strong>
-                                                                Availability:
-                                                            </strong>{" "}
+                                                            <strong>Availability:</strong>{" "}
                                                             {record.retail.available
                                                                 ? "Available"
                                                                 : "Unavailable"}
                                                         </p>
 
                                                         <p>
-                                                            <strong>
-                                                                Receipt:
-                                                            </strong>{" "}
+                                                            <strong>Receipt:</strong>{" "}
                                                             {record.retail.received
                                                                 ? "Confirmed"
                                                                 : "Pending"}
@@ -605,6 +560,7 @@ export default function Traceability({
                                 )}
                             </div>
                         </div>
+
                     </div>
                 </div>
             )}
