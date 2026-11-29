@@ -236,8 +236,10 @@ function Farmer({
                         id: generatedBatchId,
                         farmerAddress: signerAddress,
                         origin: origin.trim(),
-                        productionDate: collectionDate,
-                        quantity,
+                        productionDate: Math.floor(
+                            new Date(collectionDate).getTime() / 1000
+                        ),
+                        quantity: Number(quantity),
                         metadataUri: metadataURI.trim(),
                         transactionHash
                     })
