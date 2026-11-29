@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { SubmitEvent } from "react";
 import {
     JsonRpcProvider,
@@ -23,41 +23,148 @@ interface TraceabilityProps {
     walletRoles: string[];
 }
 
-interface TraceRecord {
-    milk: any;
-    cheeses: any[];
+interface ApiResponse<T> {
+    success: boolean;
+    data: T[];
+    message?: string;
 }
 
-interface ShipmentRecord {
-    shipment: any;
+interface MilkBatchIndex {
+    id: string;
+    transaction_hash: string;
+    status: string;
+    origin: string;
+    farmer_address: string;
+}
+
+interface CheeseBatchIndex {
+    id: string;
+    milk_batch_id: string;
+    transaction_hash: string;
+    status: string;
+}
+
+interface ShipmentIndex {
+    id: string;
+    cheese_id: string;
+    transaction_hash: string;
+    status: string;
+}
+
+interface TracedCheese {
+    data: any;
+    index: CheeseBatchIndex;
+}
+
+interface TracedShipment {
+    data: any;
+    index: ShipmentIndex;
     retail: any | null;
 }
+
+interface TraceRecord {
+    milk: any;
+    milkIndex: MilkBatchIndex;
+    cheeses: TracedCheese[];
+    shipments: Record<string, TracedShipment[]>;
+}
+
+const API_BASE_URL = "http://localhost:5000";
 
 const SEPOLIA_RPC_URL =
     "https://ethereum-sepolia-rpc.publicnode.com";
 
 export default function Traceability(_props: TraceabilityProps) {
+    const [milkBatches, setMilkBatches] = useState<MilkBatchIndex[]>([]);
+    const [cheeseBatches, setCheeseBatches] = useState<CheeseBatchIndex[]>([]);
+    const [shipmentBatches, setShipmentBatches] = useState<ShipmentIndex[]>([]);
+
     const [batchId, setBatchId] = useState("");
     const [traceRecord, setTraceRecord] = useState<TraceRecord | null>(null);
-    const [shipments, setShipments] = useState<
-        Record<string, ShipmentRecord[]>
-    >({});
 
+    const [isLoading, setIsLoading] = useState(true);
     const [isSearching, setIsSearching] = useState(false);
+
     const [message, setMessage] = useState("");
     const [messageType, setMessageType] = useState("");
+
+    useEffect(() => {
+        loadTraceabilityIndexes();
+    }, []);
 
     function showMessage(text: string, type: string) {
         setMessage(text);
         setMessageType(type);
     }
 
-    function validateBytes32(value: string) {
-        if (!isHexString(value.trim(), 32)) {
+    async function fetchApiData<T>(endpoint: string): Promise<T[]> {
+        const response = await fetch(`${API_BASE_URL}${endpoint}`);
+
+        const result: ApiResponse<T> = await response.json();
+
+        if (!response.ok || !result.success) {
             throw new Error(
-                "Enter a valid 32-byte hexadecimal milk batch ID."
+                result.message || `Unable to retrieve ${endpoint}.`
             );
         }
+
+        return result.data || [];
+    }
+
+    async function loadTraceabilityIndexes() {
+        try {
+            setIsLoading(true);
+            setMessage("");
+
+            const [milkData, cheeseData, shipmentData] =
+                await Promise.all([
+                    fetchApiData<MilkBatchIndex>("/api/milk-batches"),
+                    fetchApiData<CheeseBatchIndex>("/api/cheese-batches"),
+                    fetchApiData<ShipmentIndex>("/api/shipments")
+                ]);
+
+            setMilkBatches(milkData);
+            setCheeseBatches(cheeseData);
+            setShipmentBatches(shipmentData);
+
+            showMessage(
+                "Available batch references loaded successfully.",
+                "success"
+            );
+        } catch (error) {
+            showMessage(
+                error instanceof Error
+                    ? error.message
+                    : "Unable to load batch references.",
+                "error"
+            );
+        } finally {
+            setIsLoading(false);
+        }
+    }
+
+    function createProvider() {
+        return new JsonRpcProvider(SEPOLIA_RPC_URL);
+    }
+
+    function formatDate(timestamp: bigint | number | string) {
+        const value = Number(timestamp);
+
+        if (!value) {
+            return "Not recorded";
+        }
+
+        return new Date(value * 1000).toLocaleString();
+    }
+
+    function shortenAddress(address: string) {
+        if (!address) return "Not recorded";
+
+        return `${address.slice(0, 6)}...${address.slice(-4)}`;
+    }
+
+    function transactionLink(hash: string) {
+        return `https://sepolia.etherscan.io/tx/${hash}`;
     }
 
     async function traceBatch(event: SubmitEvent<HTMLFormElement>) {
@@ -66,15 +173,24 @@ export default function Traceability(_props: TraceabilityProps) {
         try {
             const searchId = batchId.trim();
 
-            validateBytes32(searchId);
+            if (!isHexString(searchId, 32)) {
+                throw new Error("Select a valid milk batch.");
+            }
 
             setIsSearching(true);
             setTraceRecord(null);
-            setShipments({});
             setMessage("");
 
-            // Connect to Sepolia using a public read-only RPC.
-            const provider = new JsonRpcProvider(SEPOLIA_RPC_URL);
+            const milkIndex = milkBatches.find(
+                (record) =>
+                    record.id.toLowerCase() === searchId.toLowerCase()
+            );
+
+            if (!milkIndex) {
+                throw new Error("Milk batch reference not found.");
+            }
+
+            const provider = createProvider();
 
             const milkContract = new Contract(
                 MILK_BATCH_ADDRESS,
@@ -100,109 +216,123 @@ export default function Traceability(_props: TraceabilityProps) {
                 provider
             );
 
-            // 1. Retrieve the original milk batch.
+            // 1. Retrieve the authoritative milk record from Sepolia.
             const milk = await milkContract.getMilkBatch(searchId);
 
             if (!milk.exists) {
-                throw new Error("Milk batch not found.");
+                throw new Error(
+                    "This milk batch reference exists in the database, " +
+                    "but the batch could not be found on the blockchain."
+                );
             }
 
-            // 2. Find cheese batches created from this milk batch.
-            const cheeseFilter =
-                cheeseContract.filters.CheeseRegistered(
-                    null,
-                    searchId
-                );
-
-            const cheeseEvents = await cheeseContract.queryFilter(
-                cheeseFilter
+            // 2. Use the database only to discover candidate cheese IDs.
+            const candidateCheeses = cheeseBatches.filter(
+                (cheese) =>
+                    cheese.milk_batch_id.toLowerCase() ===
+                    searchId.toLowerCase()
             );
 
-            const cheeseRecords = await Promise.all(
-                cheeseEvents.map(async (event: any) => {
-                    const cheeseId = event.args.cheeseId;
+            // Verify every cheese record directly against its contract.
+            const cheeseResults = await Promise.all(
+                candidateCheeses.map(async (index) => {
+                    const cheese = await cheeseContract.getCheese(index.id);
 
-                    return await cheeseContract.getCheese(cheeseId);
+                    if (!cheese.exists) {
+                        return null;
+                    }
+
+                    if (
+                        cheese.milkBatchId.toLowerCase() !==
+                        searchId.toLowerCase()
+                    ) {
+                        return null;
+                    }
+
+                    return {
+                        data: cheese,
+                        index
+                    };
                 })
             );
 
-            const validCheeses = cheeseRecords.filter(
-                (cheese: any) => cheese.exists
+            const validCheeses = cheeseResults.filter(
+                (record): record is TracedCheese => record !== null
             );
 
-            // 3. Retrieve shipment records for each cheese batch.
-            const shipmentEvents = await distributionContract.queryFilter(
-                distributionContract.filters.ShipmentRegistered()
-            );
-
-            const shipmentRecords: Record<string, ShipmentRecord[]> = {};
+            // 3. Find candidate shipments using the cheese IDs.
+            const shipmentResults: Record<string, TracedShipment[]> = {};
 
             for (const cheese of validCheeses) {
-                const cheeseId = cheese.id;
+                const cheeseId = cheese.index.id;
 
-                const matchingEvents = await Promise.all(
-                    shipmentEvents.map(async (event: any) => {
-                        const shipmentId = event.args.shipmentId;
+                const candidateShipments = shipmentBatches.filter(
+                    (shipment) =>
+                        shipment.cheese_id.toLowerCase() ===
+                        cheeseId.toLowerCase()
+                );
 
+                const verifiedShipments = await Promise.all(
+                    candidateShipments.map(async (index) => {
                         const shipment =
-                            await distributionContract.getShipment(
-                                shipmentId
-                            );
+                            await distributionContract.getShipment(index.id);
+
+                        if (!shipment.exists) {
+                            return null;
+                        }
 
                         if (
-                            !shipment.exists ||
                             shipment.cheeseId.toLowerCase() !==
                             cheeseId.toLowerCase()
                         ) {
                             return null;
                         }
 
-                        let retailRecord = null;
+                        // 4. Retrieve the retail receipt directly from Sepolia.
+                        let retail = null;
 
                         try {
                             const record =
-                                await retailContract.getRetailRecord(
-                                    shipmentId
-                                );
+                                await retailContract.getRetailRecord(index.id);
 
                             if (record.received) {
-                                retailRecord = record;
+                                retail = record;
                             }
                         } catch {
-                            // No retail record has been registered yet.
+                            // A shipment may not have reached retail yet.
                         }
 
                         return {
-                            shipment,
-                            retail: retailRecord
+                            data: shipment,
+                            index,
+                            retail
                         };
                     })
                 );
 
-                shipmentRecords[cheeseId] = matchingEvents.filter(
-                    (record): record is ShipmentRecord => record !== null
+                shipmentResults[cheeseId] = verifiedShipments.filter(
+                    (record): record is TracedShipment => record !== null
                 );
             }
 
             setTraceRecord({
                 milk,
-                cheeses: validCheeses
+                milkIndex,
+                cheeses: validCheeses,
+                shipments: shipmentResults
             });
 
-            setShipments(shipmentRecords);
-
             showMessage(
-                "Supply chain records retrieved successfully.",
+                "Blockchain records successfully verified and retrieved.",
                 "success"
             );
         } catch (error) {
             setTraceRecord(null);
-            setShipments({});
 
             showMessage(
                 error instanceof Error
                     ? error.message
-                    : "Unable to trace this milk batch.",
+                    : "Unable to trace this product.",
                 "error"
             );
         } finally {
@@ -210,21 +340,10 @@ export default function Traceability(_props: TraceabilityProps) {
         }
     }
 
-    function formatDate(timestamp: bigint | number | string) {
-        const value = Number(timestamp);
-
-        if (!value) {
-            return "Not recorded";
-        }
-
-        return new Date(value * 1000).toLocaleString();
-    }
-
-    function shortenAddress(address: string) {
-        if (!address) return "Not recorded";
-
-        return `${address.slice(0, 6)}...${address.slice(-4)}`;
-    }
+    const selectedMilkIndex = milkBatches.find(
+        (milk) =>
+            milk.id.toLowerCase() === batchId.toLowerCase()
+    );
 
     return (
         <section className="content">
@@ -232,8 +351,8 @@ export default function Traceability(_props: TraceabilityProps) {
                 <span className="eyebrow">SUPPLY CHAIN TRANSPARENCY</span>
                 <h1>Product Traceability</h1>
                 <p>
-                    Follow milk batches from farm collection through
-                    cheese production, distribution and retail.
+                    Follow products from farm collection through cheese
+                    production, distribution and retail.
                 </p>
             </div>
 
@@ -243,38 +362,78 @@ export default function Traceability(_props: TraceabilityProps) {
                         <span className="eyebrow">BATCH SEARCH</span>
                         <h3>Trace a Milk Batch</h3>
                     </div>
-                </div>
-
-                <form
-                    className="management-form"
-                    onSubmit={traceBatch}
-                >
-                    <div className="form-group">
-                        <label>Milk Batch ID</label>
-                        <input
-                            type="text"
-                            value={batchId}
-                            onChange={(e) => setBatchId(e.target.value)}
-                            placeholder="Enter 0x... batch ID"
-                            required
-                        />
-                        <small>
-                            Enter the original 32-byte milk batch ID.
-                        </small>
-                    </div>
 
                     <button
-                        type="submit"
+                        type="button"
                         className="submit-button"
-                        disabled={isSearching}
+                        onClick={loadTraceabilityIndexes}
+                        disabled={isLoading || isSearching}
                     >
-                        {isSearching ? "Tracing Batch..." : "Trace Product"}
+                        Refresh Records
                     </button>
-                </form>
+                </div>
+
+                {isLoading ? (
+                    <p className="trace-hint">
+                        Loading available batch references...
+                    </p>
+                ) : milkBatches.length === 0 ? (
+                    <p className="trace-empty">
+                        No milk batch references are currently available.
+                    </p>
+                ) : (
+                    <form
+                        className="management-form"
+                        onSubmit={traceBatch}
+                    >
+                        <div className="form-group">
+                            <label>Select Milk Batch</label>
+
+                            <select
+                                value={batchId}
+                                onChange={(e) => {
+                                    setBatchId(e.target.value);
+                                    setTraceRecord(null);
+                                    setMessage("");
+                                }}
+                                required
+                            >
+                                <option value="">
+                                    Select a milk batch
+                                </option>
+
+                                {milkBatches.map((milk) => (
+                                    <option
+                                        key={milk.id}
+                                        value={milk.id}
+                                    >
+                                        {milk.origin} — {shortenAddress(milk.id)}
+                                    </option>
+                                ))}
+                            </select>
+
+                            {selectedMilkIndex && (
+                                <small>
+                                    Batch ID: {selectedMilkIndex.id}
+                                </small>
+                            )}
+                        </div>
+
+                        <button
+                            type="submit"
+                            className="submit-button"
+                            disabled={isSearching || !batchId}
+                        >
+                            {isSearching
+                                ? "Verifying Blockchain Records..."
+                                : "Trace Product"}
+                        </button>
+                    </form>
+                )}
 
                 <p className="trace-hint">
-                    Public blockchain records can be viewed without
-                    connecting a wallet.
+                    Batch references are used to locate records. All displayed
+                    supply-chain records are retrieved from Sepolia.
                 </p>
             </div>
 
@@ -290,14 +449,13 @@ export default function Traceability(_props: TraceabilityProps) {
 
                         {/* Stage 1: Farm collection */}
                         <div className="trace-stage">
-                            <div className="trace-stage-marker">
-                                01
-                            </div>
+                            <div className="trace-stage-marker">01</div>
 
                             <div className="trace-stage-content">
                                 <span className="eyebrow">
                                     FARM COLLECTION
                                 </span>
+
                                 <h3>Milk Batch Registered</h3>
 
                                 <div className="trace-details">
@@ -305,26 +463,47 @@ export default function Traceability(_props: TraceabilityProps) {
                                         <strong>Batch ID:</strong>{" "}
                                         {traceRecord.milk.batchId}
                                     </p>
+
                                     <p>
                                         <strong>Farmer:</strong>{" "}
                                         {shortenAddress(
                                             traceRecord.milk.farmer
                                         )}
                                     </p>
+
                                     <p>
                                         <strong>Origin:</strong>{" "}
                                         {traceRecord.milk.origin}
                                     </p>
+
                                     <p>
                                         <strong>Collection Date:</strong>{" "}
                                         {formatDate(
                                             traceRecord.milk.collectionDate
                                         )}
                                     </p>
+
                                     <p>
                                         <strong>Quantity:</strong>{" "}
-                                        {traceRecord.milk.quantityLitres.toString()}{" "}
-                                        litres
+                                        {traceRecord.milk.quantityLitres.toString()} litres
+                                    </p>
+
+                                    <p>
+                                        <strong>Verification:</strong>{" "}
+                                        Confirmed on Sepolia
+                                    </p>
+
+                                    <p>
+                                        <strong>Transaction:</strong>{" "}
+                                        <a
+                                            href={transactionLink(
+                                                traceRecord.milkIndex.transaction_hash
+                                            )}
+                                            target="_blank"
+                                            rel="noreferrer"
+                                        >
+                                            View on Etherscan
+                                        </a>
                                     </p>
                                 </div>
                             </div>
@@ -332,77 +511,91 @@ export default function Traceability(_props: TraceabilityProps) {
 
                         {/* Stage 2: Cheese production */}
                         <div className="trace-stage">
-                            <div className="trace-stage-marker">
-                                02
-                            </div>
+                            <div className="trace-stage-marker">02</div>
 
                             <div className="trace-stage-content">
                                 <span className="eyebrow">
                                     CHEESE PRODUCTION
                                 </span>
+
                                 <h3>Cheese Batches</h3>
 
                                 {traceRecord.cheeses.length === 0 ? (
                                     <p className="trace-empty">
-                                        No cheese batches have been
+                                        No verified cheese batches have been
                                         registered using this milk batch.
                                     </p>
                                 ) : (
                                     <div className="trace-card-list">
-                                        {traceRecord.cheeses.map(
-                                            (cheese: any) => (
-                                                <div
-                                                    className="trace-item"
-                                                    key={cheese.id}
-                                                >
-                                                    <h4>
-                                                        {cheese.cheeseType}
-                                                    </h4>
+                                        {traceRecord.cheeses.map((cheese) => (
+                                            <div
+                                                className="trace-item"
+                                                key={cheese.index.id}
+                                            >
+                                                <h4>
+                                                    {cheese.data.cheeseType}
+                                                </h4>
 
-                                                    <p>
-                                                        <strong>Cheese ID:</strong>{" "}
-                                                        {cheese.id}
-                                                    </p>
+                                                <p>
+                                                    <strong>Cheese ID:</strong>{" "}
+                                                    {cheese.data.id}
+                                                </p>
 
-                                                    <p>
-                                                        <strong>Cheesemaker:</strong>{" "}
-                                                        {shortenAddress(
-                                                            cheese.cheesemaker
+                                                <p>
+                                                    <strong>Cheesemaker:</strong>{" "}
+                                                    {shortenAddress(
+                                                        cheese.data.cheesemaker
+                                                    )}
+                                                </p>
+
+                                                <p>
+                                                    <strong>Production Date:</strong>{" "}
+                                                    {formatDate(
+                                                        cheese.data.productionDate
+                                                    )}
+                                                </p>
+
+                                                <p>
+                                                    <strong>Quantity:</strong>{" "}
+                                                    {cheese.data.quantityKg.toString()} kg
+                                                </p>
+
+                                                <p>
+                                                    <strong>Ageing:</strong>{" "}
+                                                    {cheese.data.agingCompleted
+                                                        ? "Completed"
+                                                        : "In progress"}
+                                                </p>
+
+                                                <p>
+                                                    <strong>Storage Temperature:</strong>{" "}
+                                                    {cheese.data.storageTemperature.toString()}
+                                                </p>
+
+                                                <p>
+                                                    <strong>Storage Humidity:</strong>{" "}
+                                                    {cheese.data.storageHumidity.toString()}
+                                                </p>
+
+                                                <p>
+                                                    <strong>Verification:</strong>{" "}
+                                                    Confirmed on Sepolia
+                                                </p>
+
+                                                <p>
+                                                    <strong>Transaction:</strong>{" "}
+                                                    <a
+                                                        href={transactionLink(
+                                                            cheese.index.transaction_hash
                                                         )}
-                                                    </p>
-
-                                                    <p>
-                                                        <strong>Production Date:</strong>{" "}
-                                                        {formatDate(
-                                                            cheese.productionDate
-                                                        )}
-                                                    </p>
-
-                                                    <p>
-                                                        <strong>Quantity:</strong>{" "}
-                                                        {cheese.quantityKg.toString()}{" "}
-                                                        kg
-                                                    </p>
-
-                                                    <p>
-                                                        <strong>Ageing:</strong>{" "}
-                                                        {cheese.agingCompleted
-                                                            ? "Completed"
-                                                            : "In progress"}
-                                                    </p>
-
-                                                    <p>
-                                                        <strong>Storage Temperature:</strong>{" "}
-                                                        {cheese.storageTemperature.toString()}
-                                                    </p>
-
-                                                    <p>
-                                                        <strong>Storage Humidity:</strong>{" "}
-                                                        {cheese.storageHumidity.toString()}
-                                                    </p>
-                                                </div>
-                                            )
-                                        )}
+                                                        target="_blank"
+                                                        rel="noreferrer"
+                                                    >
+                                                        View on Etherscan
+                                                    </a>
+                                                </p>
+                                            </div>
+                                        ))}
                                     </div>
                                 )}
                             </div>
@@ -410,152 +603,161 @@ export default function Traceability(_props: TraceabilityProps) {
 
                         {/* Stage 3: Distribution */}
                         <div className="trace-stage">
-                            <div className="trace-stage-marker">
-                                03
-                            </div>
+                            <div className="trace-stage-marker">03</div>
 
                             <div className="trace-stage-content">
                                 <span className="eyebrow">
                                     DISTRIBUTION
                                 </span>
+
                                 <h3>Shipment Records</h3>
 
-                                {traceRecord.cheeses.every(
-                                    (cheese: any) =>
-                                        !shipments[cheese.id]?.length
+                                {Object.values(traceRecord.shipments).every(
+                                    (records) => records.length === 0
                                 ) ? (
                                     <p className="trace-empty">
-                                        No shipments have been registered
-                                        for these cheese batches.
+                                        No verified shipments have been
+                                        registered for these cheese batches.
                                     </p>
                                 ) : (
-                                    traceRecord.cheeses.map(
-                                        (cheese: any) => (
-                                            <div
-                                                className="trace-card-list"
-                                                key={cheese.id}
-                                            >
-                                                {(
-                                                    shipments[cheese.id] || []
-                                                ).map((record, index) => (
-                                                    <div
-                                                        className="trace-item"
-                                                        key={`${cheese.id}-${index}`}
-                                                    >
-                                                        <h4>
-                                                            Shipment {index + 1}
-                                                        </h4>
+                                    traceRecord.cheeses.map((cheese) => (
+                                        <div
+                                            className="trace-card-list"
+                                            key={cheese.index.id}
+                                        >
+                                            {(
+                                                traceRecord.shipments[
+                                                    cheese.index.id
+                                                    ] || []
+                                            ).map((record) => (
+                                                <div
+                                                    className="trace-item"
+                                                    key={record.index.id}
+                                                >
+                                                    <h4>
+                                                        Shipment Record
+                                                    </h4>
 
-                                                        <p>
-                                                            <strong>Shipment ID:</strong>{" "}
-                                                            {record.shipment.shipmentId}
-                                                        </p>
+                                                    <p>
+                                                        <strong>Shipment ID:</strong>{" "}
+                                                        {record.data.shipmentId}
+                                                    </p>
 
-                                                        <p>
-                                                            <strong>Distributor:</strong>{" "}
-                                                            {shortenAddress(
-                                                                record.shipment.distributor
+                                                    <p>
+                                                        <strong>Distributor:</strong>{" "}
+                                                        {shortenAddress(
+                                                            record.data.distributor
+                                                        )}
+                                                    </p>
+
+                                                    <p>
+                                                        <strong>Retailer:</strong>{" "}
+                                                        {shortenAddress(
+                                                            record.data.retailer
+                                                        )}
+                                                    </p>
+
+                                                    <p>
+                                                        <strong>Destination:</strong>{" "}
+                                                        {record.data.destination}
+                                                    </p>
+
+                                                    <p>
+                                                        <strong>Dispatch Date:</strong>{" "}
+                                                        {formatDate(
+                                                            record.data.dispatchDate
+                                                        )}
+                                                    </p>
+
+                                                    <p>
+                                                        <strong>Verification:</strong>{" "}
+                                                        Confirmed on Sepolia
+                                                    </p>
+
+                                                    <p>
+                                                        <strong>Transaction:</strong>{" "}
+                                                        <a
+                                                            href={transactionLink(
+                                                                record.index.transaction_hash
                                                             )}
-                                                        </p>
-
-                                                        <p>
-                                                            <strong>Retailer:</strong>{" "}
-                                                            {shortenAddress(
-                                                                record.shipment.retailer
-                                                            )}
-                                                        </p>
-
-                                                        <p>
-                                                            <strong>Destination:</strong>{" "}
-                                                            {record.shipment.destination}
-                                                        </p>
-
-                                                        <p>
-                                                            <strong>Dispatch Date:</strong>{" "}
-                                                            {formatDate(
-                                                                record.shipment.dispatchDate
-                                                            )}
-                                                        </p>
-                                                    </div>
-                                                ))}
-                                            </div>
-                                        )
-                                    )
+                                                            target="_blank"
+                                                            rel="noreferrer"
+                                                        >
+                                                            View on Etherscan
+                                                        </a>
+                                                    </p>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    ))
                                 )}
                             </div>
                         </div>
 
                         {/* Stage 4: Retail */}
                         <div className="trace-stage">
-                            <div className="trace-stage-marker">
-                                04
-                            </div>
+                            <div className="trace-stage-marker">04</div>
 
                             <div className="trace-stage-content">
-                                <span className="eyebrow">
-                                    RETAIL
-                                </span>
+                                <span className="eyebrow">RETAIL</span>
+
                                 <h3>Retail Records</h3>
 
-                                {Object.values(shipments).every(
+                                {Object.values(traceRecord.shipments).every(
                                     (records) =>
                                         records.every(
                                             (record) => !record.retail
                                         )
                                 ) ? (
                                     <p className="trace-empty">
-                                        No confirmed retail receipts
-                                        have been found.
+                                        No confirmed retail receipts have
+                                        been found on the blockchain.
                                     </p>
                                 ) : (
-                                    Object.entries(shipments).map(
-                                        ([cheeseId, records]) =>
-                                            records
-                                                .filter(
-                                                    (record) =>
-                                                        record.retail
-                                                )
-                                                .map((record, index) => (
-                                                    <div
-                                                        className="trace-item"
-                                                        key={`${cheeseId}-retail-${index}`}
-                                                    >
-                                                        <h4>
-                                                            Retail Receipt
-                                                        </h4>
+                                    Object.entries(
+                                        traceRecord.shipments
+                                    ).map(([cheeseId, records]) =>
+                                        records
+                                            .filter((record) => record.retail)
+                                            .map((record) => (
+                                                <div
+                                                    className="trace-item"
+                                                    key={`${cheeseId}-${record.index.id}-retail`}
+                                                >
+                                                    <h4>Retail Receipt</h4>
 
-                                                        <p>
-                                                            <strong>Shipment ID:</strong>{" "}
-                                                            {record.retail.shipmentId}
-                                                        </p>
+                                                    <p>
+                                                        <strong>Shipment ID:</strong>{" "}
+                                                        {record.retail.shipmentId}
+                                                    </p>
 
-                                                        <p>
-                                                            <strong>Retailer:</strong>{" "}
-                                                            {shortenAddress(
-                                                                record.retail.retailer
-                                                            )}
-                                                        </p>
+                                                    <p>
+                                                        <strong>Retailer:</strong>{" "}
+                                                        {shortenAddress(
+                                                            record.retail.retailer
+                                                        )}
+                                                    </p>
 
-                                                        <p>
-                                                            <strong>Quantity Received:</strong>{" "}
-                                                            {record.retail.quantityReceived.toString()}
-                                                        </p>
+                                                    <p>
+                                                        <strong>Quantity Received:</strong>{" "}
+                                                        {record.retail.quantityReceived.toString()}
+                                                    </p>
 
-                                                        <p>
-                                                            <strong>Availability:</strong>{" "}
-                                                            {record.retail.available
-                                                                ? "Available"
-                                                                : "Unavailable"}
-                                                        </p>
+                                                    <p>
+                                                        <strong>Availability:</strong>{" "}
+                                                        {record.retail.available
+                                                            ? "Available"
+                                                            : "Unavailable"}
+                                                    </p>
 
-                                                        <p>
-                                                            <strong>Receipt:</strong>{" "}
-                                                            {record.retail.received
-                                                                ? "Confirmed"
-                                                                : "Pending"}
-                                                        </p>
-                                                    </div>
-                                                ))
+                                                    <p>
+                                                        <strong>Receipt:</strong>{" "}
+                                                        {record.retail.received
+                                                            ? "Confirmed"
+                                                            : "Pending"}
+                                                    </p>
+                                                </div>
+                                            ))
                                     )
                                 )}
                             </div>
