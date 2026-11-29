@@ -1,12 +1,62 @@
+import { useEffect, useState } from "react";
+import {
+    Contract,
+    JsonRpcProvider
+} from "ethers";
+
+import {
+    MILK_BATCH_ADDRESS,
+    MILK_BATCH_ABI,
+    CHEESE_PRODUCTION_ADDRESS,
+    CHEESE_PRODUCTION_ABI,
+    DISTRIBUTION_ADDRESS,
+    DISTRIBUTION_ABI,
+    RETAIL_ADDRESS,
+    RETAIL_ABI
+} from "../contracts/contractConfig";
+
 interface StatsWheelProps {
     activeStat: string | null;
     setActiveStat: (stat: string | null) => void;
 }
 
-const stats = [
+interface ApiResponse<T> {
+    success: boolean;
+    data: T[];
+    message?: string;
+}
+
+interface MilkBatch {
+    id: string;
+}
+
+interface CheeseBatch {
+    id: string;
+}
+
+interface Shipment {
+    id: string;
+}
+
+interface Stat {
+    title: string;
+    value: string;
+    description: string;
+    colour: string;
+    path: string;
+    x: number;
+    y: number;
+}
+
+const API_BASE_URL = "http://localhost:5000";
+
+const SEPOLIA_RPC_URL =
+    "https://ethereum-sepolia-rpc.publicnode.com";
+
+const initialStats: Stat[] = [
     {
         title: "Milk Batches",
-        value: "0",
+        value: "—",
         description: "Registered milk batches",
         colour: "#874354",
         path: "M220 220 L220 12 A208 208 0 0 0 12 220 Z",
@@ -15,7 +65,7 @@ const stats = [
     },
     {
         title: "Cheese Batches",
-        value: "0",
+        value: "—",
         description: "Produced cheese batches",
         colour: "#a76550",
         path: "M220 220 L220 12 A208 208 0 0 1 428 220 Z",
@@ -24,8 +74,8 @@ const stats = [
     },
     {
         title: "Shipments",
-        value: "0",
-        description: "Active shipments",
+        value: "—",
+        description: "Registered shipments",
         colour: "#765044",
         path: "M220 220 L428 220 A208 208 0 0 1 220 428 Z",
         x: 325,
@@ -33,8 +83,8 @@ const stats = [
     },
     {
         title: "Retail Products",
-        value: "0",
-        description: "Products available",
+        value: "—",
+        description: "Received and available products",
         colour: "#a1844f",
         path: "M220 220 L220 428 A208 208 0 0 1 12 220 Z",
         x: 115,
@@ -46,9 +96,184 @@ function StatsWheel({
                         activeStat,
                         setActiveStat
                     }: StatsWheelProps) {
+    const [stats, setStats] = useState<Stat[]>(initialStats);
+    const [isLoading, setIsLoading] = useState(true);
+    const [loadError, setLoadError] = useState(false);
+
     const selectedStat = stats.find(
         (stat) => stat.title === activeStat
     );
+
+    useEffect(() => {
+        let cancelled = false;
+
+        async function fetchRecords<T>(endpoint: string): Promise<T[]> {
+            const response = await fetch(
+                `${API_BASE_URL}${endpoint}`
+            );
+
+            const result: ApiResponse<T> = await response.json();
+
+            if (!response.ok || !result.success) {
+                throw new Error(
+                    result.message || `Unable to load ${endpoint}`
+                );
+            }
+
+            return result.data || [];
+        }
+
+        async function countExistingRecords(
+            contract: Contract,
+            records: { id: string }[],
+            method: string
+        ): Promise<number> {
+            const results = await Promise.allSettled(
+                records.map(async (record) => {
+                    const result = await contract[method](record.id);
+                    return Boolean(result.exists);
+                })
+            );
+
+            return results.filter(
+                (result) =>
+                    result.status === "fulfilled" && result.value
+            ).length;
+        }
+
+        async function loadStatistics() {
+            try {
+                setIsLoading(true);
+                setLoadError(false);
+
+                const [
+                    milkBatches,
+                    cheeseBatches,
+                    shipments
+                ] = await Promise.all([
+                    fetchRecords<MilkBatch>("/api/milk-batches"),
+                    fetchRecords<CheeseBatch>("/api/cheese-batches"),
+                    fetchRecords<Shipment>("/api/shipments")
+                ]);
+
+                const provider = new JsonRpcProvider(SEPOLIA_RPC_URL);
+
+                const milkContract = new Contract(
+                    MILK_BATCH_ADDRESS,
+                    MILK_BATCH_ABI,
+                    provider
+                );
+
+                const cheeseContract = new Contract(
+                    CHEESE_PRODUCTION_ADDRESS,
+                    CHEESE_PRODUCTION_ABI,
+                    provider
+                );
+
+                const distributionContract = new Contract(
+                    DISTRIBUTION_ADDRESS,
+                    DISTRIBUTION_ABI,
+                    provider
+                );
+
+                const retailContract = new Contract(
+                    RETAIL_ADDRESS,
+                    RETAIL_ABI,
+                    provider
+                );
+
+                // Count records that actually exist on Sepolia.
+                const [
+                    milkCount,
+                    cheeseCount,
+                    shipmentCount
+                ] = await Promise.all([
+                    countExistingRecords(
+                        milkContract,
+                        milkBatches,
+                        "getMilkBatch"
+                    ),
+                    countExistingRecords(
+                        cheeseContract,
+                        cheeseBatches,
+                        "getCheese"
+                    ),
+                    countExistingRecords(
+                        distributionContract,
+                        shipments,
+                        "getShipment"
+                    )
+                ]);
+
+                // Count retail records that have been received
+                // and are currently marked as available.
+                const retailResults = await Promise.allSettled(
+                    shipments.map(async (shipment) => {
+                        const record =
+                            await retailContract.getRetailRecord(
+                                shipment.id
+                            );
+
+                        return Boolean(
+                            record.received && record.available
+                        );
+                    })
+                );
+
+                const retailCount = retailResults.filter(
+                    (result) =>
+                        result.status === "fulfilled" && result.value
+                ).length;
+
+                if (cancelled) return;
+
+                setStats([
+                    {
+                        ...initialStats[0],
+                        value: milkCount.toString()
+                    },
+                    {
+                        ...initialStats[1],
+                        value: cheeseCount.toString()
+                    },
+                    {
+                        ...initialStats[2],
+                        value: shipmentCount.toString()
+                    },
+                    {
+                        ...initialStats[3],
+                        value: retailCount.toString()
+                    }
+                ]);
+            } catch (error) {
+                console.error(
+                    "Unable to load supply chain statistics:",
+                    error
+                );
+
+                if (cancelled) return;
+
+                setLoadError(true);
+
+                setStats(
+                    initialStats.map((stat) => ({
+                        ...stat,
+                        value: "—"
+                    }))
+                );
+            } finally {
+                if (!cancelled) {
+                    setIsLoading(false);
+                }
+            }
+        }
+
+        loadStatistics();
+
+        return () => {
+            cancelled = true;
+        };
+    }, []);
 
     return (
         <section className="stats-section">
@@ -62,7 +287,11 @@ function StatsWheel({
                 </div>
 
                 <span className="section-caption">
-                    LIVE STATISTICS
+                    {isLoading
+                        ? "LOADING STATISTICS"
+                        : loadError
+                            ? "DATA UNAVAILABLE"
+                            : "LIVE STATISTICS"}
                 </span>
             </div>
 
@@ -111,7 +340,12 @@ function StatsWheel({
                                             event.key === " "
                                         ) {
                                             event.preventDefault();
-                                            setActiveStat(stat.title);
+
+                                            setActiveStat(
+                                                activeStat === stat.title
+                                                    ? null
+                                                    : stat.title
+                                            );
                                         }
                                     }}
                                 />
@@ -181,7 +415,11 @@ function StatsWheel({
 
                             <div className="popup-footer">
                                 <span className="status-dot"></span>
-                                Blockchain tracked
+                                {loadError
+                                    ? "Data unavailable"
+                                    : isLoading
+                                        ? "Verifying blockchain records"
+                                        : "Verified against Sepolia"}
                             </div>
                         </>
                     ) : (
