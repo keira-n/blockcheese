@@ -156,13 +156,17 @@ export default function Distributor({
 
             const idResult = await idResponse.json();
 
-            if (!idResponse.ok || !idResult.success || !idResult.data?.id) {
+            if (
+                !idResponse.ok ||
+                !idResult.success ||
+                !idResult.id
+            ) {
                 throw new Error(
                     idResult.message || "Failed to generate shipment ID."
                 );
             }
 
-            const generatedShipmentId = idResult.data.id;
+            const generatedShipmentId = idResult.id;
 
             validateBytes32(generatedShipmentId, "Generated shipment ID");
             setShipmentId(generatedShipmentId);
