@@ -608,20 +608,34 @@ export default {
         request: Request,
         env: Env
     ): Promise<Response> {
-        const configuredOrigin = env.CORS_ORIGIN || "*";
+        const configuredOrigins = (env.CORS_ORIGIN || "*")
+            .split(",")
+            .map(origin => origin.trim())
+            .filter(Boolean);
+
         const requestOrigin = request.headers.get("Origin");
 
         const allowedOrigin =
-            configuredOrigin === "*" ||
-            requestOrigin === configuredOrigin
-                ? configuredOrigin === "*" ? "*" : configuredOrigin
-                : "";
+            configuredOrigins.includes("*")
+                ? "*"
+                : requestOrigin &&
+                configuredOrigins.includes(requestOrigin)
+                    ? requestOrigin
+                    : "";
 
         if (!allowedOrigin) {
             return json({
                 success: false,
                 message: "Origin not allowed"
             }, 403);
+        }
+
+        // Handle the CORS preflight request.
+        if (request.method === "OPTIONS") {
+            return new Response(null, {
+                status: 204,
+                headers: getCorsHeaders(allowedOrigin)
+            });
         }
 
         const response = await handleRequest(request, env);

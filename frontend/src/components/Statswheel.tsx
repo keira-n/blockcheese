@@ -48,7 +48,7 @@ interface Stat {
     y: number;
 }
 
-const API_BASE_URL = "http://localhost:5000";
+const API_BASE_URL = "https://blockcheese-api.blockcheese.workers.dev";
 
 const SEPOLIA_RPC_URL =
     "https://ethereum-sepolia-rpc.publicnode.com";
