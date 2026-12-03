@@ -18,6 +18,17 @@ interface DistributorProps {
     walletRoles: string[];
 }
 
+interface GeneratedIdResponse {
+    success: boolean;
+    id: string;
+    message?: string;
+}
+
+interface ApiResponse {
+    success: boolean;
+    message?: string;
+}
+
 const API_BASE_URL = "https://blockcheese-api.blockcheese.workers.dev";
 
 export default function Distributor({
@@ -38,12 +49,28 @@ export default function Distributor({
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [message, setMessage] = useState("");
     const [messageType, setMessageType] = useState("");
+    const [copiedId, setCopiedId] = useState(false);
 
     const hasRole = walletRoles.includes("Distributor");
 
     function showMessage(text: string, type: string) {
         setMessage(text);
         setMessageType(type);
+    }
+
+    async function copyShipmentId() {
+        if (!shipmentId) return;
+
+        try {
+            await navigator.clipboard.writeText(shipmentId);
+            setCopiedId(true);
+            window.setTimeout(() => setCopiedId(false), 2000);
+        } catch {
+            showMessage(
+                "Unable to copy the shipment ID. Please copy it manually.",
+                "error"
+            );
+        }
     }
 
     function validateBytes32(value: string, fieldName: string) {
@@ -105,11 +132,12 @@ export default function Distributor({
             const receipt = await transaction.wait();
 
             if (!receipt || receipt.status !== 1) {
-                throw new Error("Transaction failed or was not confirmed.");
+                throw new Error(
+                    "Transaction failed or was not confirmed."
+                );
             }
 
             showMessage(successMessage, "success");
-
             return transaction.hash;
         } catch (error) {
             showMessage(
@@ -125,14 +153,18 @@ export default function Distributor({
         }
     }
 
-    async function registerShipment(event: SubmitEvent<HTMLFormElement>) {
+    async function registerShipment(
+        event: SubmitEvent<HTMLFormElement>
+    ) {
         event.preventDefault();
 
         try {
             validateBytes32(cheeseId, "Cheese batch ID");
 
             if (!isAddress(retailerAddress)) {
-                throw new Error("Enter a valid retailer wallet address.");
+                throw new Error(
+                    "Enter a valid retailer wallet address."
+                );
             }
 
             if (!destination.trim()) {
@@ -143,18 +175,27 @@ export default function Distributor({
                 throw new Error("Connect your wallet first.");
             }
 
+            if (!isSepolia) {
+                throw new Error("Please switch to the Sepolia network.");
+            }
+
+            if (!hasRole) {
+                throw new Error(
+                    "Your wallet does not have the Distributor role."
+                );
+            }
+
             setIsSubmitting(true);
             setMessage("");
+            setCopiedId(false);
 
-            // Generate a shipment ID through the backend.
             const idResponse = await fetch(
                 `${API_BASE_URL}/api/ids/shipment`,
-                {
-                    method: "POST"
-                }
+                { method: "POST" }
             );
 
-            const idResult = await idResponse.json();
+            const idResult =
+                await idResponse.json() as GeneratedIdResponse;
 
             if (
                 !idResponse.ok ||
@@ -162,35 +203,47 @@ export default function Distributor({
                 !idResult.id
             ) {
                 throw new Error(
-                    idResult.message || "Failed to generate shipment ID."
+                    idResult.message ||
+                    "Failed to generate shipment ID."
                 );
             }
 
             const generatedShipmentId = idResult.id;
 
-            validateBytes32(generatedShipmentId, "Generated shipment ID");
-            setShipmentId(generatedShipmentId);
-
-            setIsSubmitting(false);
-
-            // Register the shipment on the blockchain.
-            const transactionHash = await handleTransaction(
-                (contract) =>
-                    contract.registerShipment(
-                        generatedShipmentId,
-                        cheeseId,
-                        retailerAddress,
-                        destination.trim()
-                    ),
-                "Shipment registered on the blockchain."
+            validateBytes32(
+                generatedShipmentId,
+                "Generated shipment ID"
             );
 
-            if (!transactionHash) {
-                return;
+            setShipmentId(generatedShipmentId);
+
+            const contract = await getContract(true);
+            const transaction = await contract.registerShipment(
+                generatedShipmentId,
+                cheeseId,
+                retailerAddress,
+                destination.trim()
+            );
+
+            showMessage(
+                "Transaction submitted. Waiting for blockchain confirmation...",
+                "success"
+            );
+
+            const receipt = await transaction.wait();
+
+            if (!receipt || receipt.status !== 1) {
+                throw new Error(
+                    "The blockchain transaction failed."
+                );
             }
 
-            // Save the confirmed shipment in SQLite.
-            setIsSubmitting(true);
+            const transactionHash = transaction.hash;
+
+            showMessage(
+                "Blockchain confirmed. Saving shipment to the database...",
+                "success"
+            );
 
             const saveResponse = await fetch(
                 `${API_BASE_URL}/api/shipments`,
@@ -210,16 +263,19 @@ export default function Distributor({
                 }
             );
 
-            const saveResult = await saveResponse.json();
+            const saveResult =
+                await saveResponse.json() as ApiResponse;
 
             if (!saveResponse.ok || !saveResult.success) {
                 throw new Error(
-                    `Blockchain registration succeeded, but saving the shipment to the database failed. Shipment ID: ${generatedShipmentId}. Transaction: ${transactionHash}. ${saveResult.message || ""}`
+                    `Blockchain registration succeeded, but saving the shipment to the database failed.
+                    \n\nShipment ID: ${generatedShipmentId}\nTransaction: ${transactionHash}\n\n
+                    ${saveResult.message || ""}`
                 );
             }
 
             showMessage(
-                `Shipment registered and saved successfully. Shipment ID: ${generatedShipmentId}`,
+                `Shipment registered and saved successfully.\nShipment ID: ${generatedShipmentId}`,
                 "success"
             );
 
@@ -238,7 +294,9 @@ export default function Distributor({
         }
     }
 
-    async function transferOwnership(event: SubmitEvent<HTMLFormElement>) {
+    async function transferOwnership(
+        event: SubmitEvent<HTMLFormElement>
+    ) {
         event.preventDefault();
 
         try {
@@ -255,13 +313,17 @@ export default function Distributor({
             }
         } catch (error) {
             showMessage(
-                error instanceof Error ? error.message : "Invalid form data.",
+                error instanceof Error
+                    ? error.message
+                    : "Invalid form data.",
                 "error"
             );
         }
     }
 
-    async function lookupShipment(event: SubmitEvent<HTMLFormElement>) {
+    async function lookupShipment(
+        event: SubmitEvent<HTMLFormElement>
+    ) {
         event.preventDefault();
 
         try {
@@ -274,7 +336,10 @@ export default function Distributor({
             const result = await contract.getShipment(lookupId);
 
             setShipmentRecord(result);
-            showMessage("Shipment record retrieved successfully.", "success");
+            showMessage(
+                "Shipment record retrieved successfully.",
+                "success"
+            );
         } catch (error) {
             setShipmentRecord(null);
 
@@ -330,7 +395,11 @@ export default function Distributor({
             </div>
 
             {message && (
-                <div className={`form-message ${messageType}`}>
+                <div
+                    className={`form-message ${messageType}`}
+                    style={{ whiteSpace: "pre-line" }}
+                    role="alert"
+                >
                     {message}
                 </div>
             )}
@@ -350,15 +419,28 @@ export default function Distributor({
                     >
                         <div className="form-group">
                             <label>Shipment ID</label>
-                            <input
-                                type="text"
-                                value={shipmentId}
-                                readOnly
-                                placeholder="Generated automatically"
-                            />
+
+                            <div className="generated-id-field">
+                                <input
+                                    type="text"
+                                    value={shipmentId}
+                                    readOnly
+                                    placeholder="Generated automatically"
+                                />
+
+                                <button
+                                    type="button"
+                                    className="copy-button"
+                                    onClick={copyShipmentId}
+                                    disabled={!shipmentId}
+                                >
+                                    {copiedId ? "Copied" : "Copy"}
+                                </button>
+                            </div>
+
                             <small>
                                 Automatically generated when you register a
-                                shipment.
+                                shipment. This field cannot be edited.
                             </small>
                         </div>
 
@@ -367,7 +449,9 @@ export default function Distributor({
                             <input
                                 type="text"
                                 value={cheeseId}
-                                onChange={(e) => setCheeseId(e.target.value)}
+                                onChange={(event) =>
+                                    setCheeseId(event.target.value)
+                                }
                                 placeholder="Enter cheese batch ID"
                                 required
                             />
@@ -378,8 +462,8 @@ export default function Distributor({
                             <input
                                 type="text"
                                 value={retailerAddress}
-                                onChange={(e) =>
-                                    setRetailerAddress(e.target.value)
+                                onChange={(event) =>
+                                    setRetailerAddress(event.target.value)
                                 }
                                 placeholder="0x..."
                                 required
@@ -391,7 +475,9 @@ export default function Distributor({
                             <input
                                 type="text"
                                 value={destination}
-                                onChange={(e) => setDestination(e.target.value)}
+                                onChange={(event) =>
+                                    setDestination(event.target.value)
+                                }
                                 placeholder="Enter delivery destination"
                                 required
                             />
@@ -426,8 +512,8 @@ export default function Distributor({
                             <input
                                 type="text"
                                 value={transferShipmentId}
-                                onChange={(e) =>
-                                    setTransferShipmentId(e.target.value)
+                                onChange={(event) =>
+                                    setTransferShipmentId(event.target.value)
                                 }
                                 placeholder="0x..."
                                 required
@@ -464,7 +550,9 @@ export default function Distributor({
                             <input
                                 type="text"
                                 value={lookupId}
-                                onChange={(e) => setLookupId(e.target.value)}
+                                onChange={(event) =>
+                                    setLookupId(event.target.value)
+                                }
                                 placeholder="0x..."
                                 required
                             />
