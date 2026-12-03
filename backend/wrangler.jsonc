@@ -1,0 +1,17 @@
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "blockcheese-api",
+	"main": "src/index.ts",
+	"compatibility_date": "2026-12-03",
+	"observability": {
+		"enabled": true
+	},
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "blockcheese-db",
+			"database_id": "70afca74-6aa8-48e9-a7fb-d375d225dc8c",
+			"migrations_dir": "migrations"
+		}
+	]
+}

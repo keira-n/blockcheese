@@ -42,7 +42,6 @@ type ParticipantRole = keyof typeof REGISTER_FUNCTIONS;
 export default function Admin({
                                   account,
                                   isSepolia,
-                                  walletRoles
                               }: AdminProps) {
     const [isAdmin, setIsAdmin] = useState(false);
     const [isCheckingAdmin, setIsCheckingAdmin] = useState(true);
