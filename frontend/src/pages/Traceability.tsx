@@ -36,6 +36,8 @@ interface MilkBatchIndex {
     status: string;
     origin: string;
     farmer_address: string;
+    farmer_company_id: number | null;
+    farmer_company_name: string | null;
 }
 
 interface CheeseBatchIndex {
@@ -43,6 +45,8 @@ interface CheeseBatchIndex {
     milk_batch_id: string;
     transaction_hash: string;
     status: string;
+    cheesemaker_company_id: number | null;
+    cheesemaker_company_name: string | null;
 }
 
 interface ShipmentIndex {
@@ -50,6 +54,10 @@ interface ShipmentIndex {
     cheese_id: string;
     transaction_hash: string;
     status: string;
+    distributor_company_id: number | null;
+    distributor_company_name: string | null;
+    retailer_company_id: number | null;
+    retailer_company_name: string | null;
 }
 
 interface TracedCheese {
@@ -165,6 +173,17 @@ export default function Traceability(_props: TraceabilityProps) {
         if (!address) return "Not recorded";
 
         return `${address.slice(0, 6)}...${address.slice(-4)}`;
+    }
+
+    function participantIdentity(
+        companyName: string | null | undefined,
+        address: string
+    ) {
+        if (companyName) {
+            return `${companyName} (${shortenAddress(address)})`;
+        }
+
+        return shortenAddress(address);
     }
 
     function transactionLink(hash: string) {
@@ -601,7 +620,10 @@ export default function Traceability(_props: TraceabilityProps) {
 
                                     <p>
                                         <strong>Farmer:</strong>{" "}
-                                        {shortenAddress(traceRecord.milk.farmer)}
+                                        {participantIdentity(
+                                            traceRecord.milkIndex.farmer_company_name,
+                                            traceRecord.milk.farmer
+                                        )}
                                     </p>
 
                                     <p>
@@ -676,7 +698,8 @@ export default function Traceability(_props: TraceabilityProps) {
 
                                                 <p>
                                                     <strong>Cheesemaker:</strong>{" "}
-                                                    {shortenAddress(
+                                                    {participantIdentity(
+                                                        cheese.index.cheesemaker_company_name,
                                                         cheese.data.cheesemaker
                                                     )}
                                                 </p>
@@ -776,14 +799,16 @@ export default function Traceability(_props: TraceabilityProps) {
 
                                                     <p>
                                                         <strong>Distributor:</strong>{" "}
-                                                        {shortenAddress(
+                                                        {participantIdentity(
+                                                            record.index.distributor_company_name,
                                                             record.data.distributor
                                                         )}
                                                     </p>
 
                                                     <p>
                                                         <strong>Retailer:</strong>{" "}
-                                                        {shortenAddress(
+                                                        {participantIdentity(
+                                                            record.index.retailer_company_name,
                                                             record.data.retailer
                                                         )}
                                                     </p>
@@ -863,7 +888,12 @@ export default function Traceability(_props: TraceabilityProps) {
 
                                                         <p>
                                                             <strong>Retailer:</strong>{" "}
-                                                            {shortenAddress(
+                                                            {participantIdentity(
+                                                                shipmentBatches.find(
+                                                                    (shipment) =>
+                                                                        shipment.id.toLowerCase() ===
+                                                                        record.index.id.toLowerCase()
+                                                                )?.retailer_company_name,
                                                                 record.retail.retailer
                                                             )}
                                                         </p>

@@ -7,20 +7,22 @@ interface SidebarProps {
 
 const pages = [
     "Dashboard",
+    "Company Profile",
     "Farmer",
     "Cheesemaker",
     "Distributor",
     "Retailer",
-    "Traceability"
+    "Traceability",
 ];
 
 const navigationIcons: Record<string, string> = {
     Dashboard: "",
+    "Company Profile": "",
     Farmer: "",
     Cheesemaker: "",
     Distributor: "",
     Retailer: "",
-    Traceability: ""
+    Traceability: "",
 };
 
 function Sidebar({
