@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import type { Dispatch, SetStateAction } from "react";
 import { BrowserProvider, Contract } from "ethers";
 import "./index.css";
 
@@ -46,8 +47,15 @@ declare global {
 
 const SEPOLIA_CHAIN_HEX = "0xaa36a7";
 
+// Identify whether the current URL is a Traceability route.
+function getPageFromUrl() {
+    return window.location.pathname.startsWith("/traceability")
+        ? "Traceability"
+        : "Dashboard";
+}
+
 function App() {
-    const [activePage, setActivePage] = useState("Dashboard");
+    const [activePage, setActivePage] = useState(getPageFromUrl);
     const [activeStat, setActiveStat] = useState<string | null>(null);
 
     const [account, setAccount] = useState<string | null>(null);
@@ -67,6 +75,38 @@ function App() {
             chainId,
             chainId.startsWith("0x") ? 16 : 10
         ) === Number(SEPOLIA_CHAIN_ID);
+
+    // Handle navigation from the sidebar.
+    const handlePageChange: Dispatch<SetStateAction<string>> = (page) => {
+        const nextPage =
+            typeof page === "function"
+                ? page(activePage)
+                : page;
+
+        setActivePage(nextPage);
+
+        const nextPath =
+            nextPage === "Traceability"
+                ? "/traceability"
+                : "/";
+
+        if (window.location.pathname !== nextPath) {
+            window.history.pushState({}, "", nextPath);
+        }
+    };
+
+    // Support browser back and forward navigation.
+    useEffect(() => {
+        const handlePopState = () => {
+            setActivePage(getPageFromUrl());
+        };
+
+        window.addEventListener("popstate", handlePopState);
+
+        return () => {
+            window.removeEventListener("popstate", handlePopState);
+        };
+    }, []);
 
     // Detect existing wallet connection and listen for changes.
     useEffect(() => {
@@ -370,7 +410,7 @@ function App() {
         <div className="app">
             <Sidebar
                 activePage={activePage}
-                setActivePage={setActivePage}
+                setActivePage={handlePageChange}
                 isSepolia={isSepolia}
                 isAdmin={walletRoles.includes("Admin")}
             />

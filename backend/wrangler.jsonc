@@ -13,5 +13,8 @@
 			"database_id": "70afca74-6aa8-48e9-a7fb-d375d225dc8c",
 			"migrations_dir": "migrations"
 		}
-	]
+	],
+	"vars": {
+		"CORS_ORIGIN": "https://blockcheese.pages.dev,http://localhost:5173,http://127.0.0.1:5173"
+	}
 }

@@ -90,38 +90,11 @@ export default function Traceability(_props: TraceabilityProps) {
     const [messageType, setMessageType] = useState("");
 
     const qrCanvasRef = useRef<HTMLCanvasElement>(null);
-    const queryBatchApplied = useRef(false);
+    const routeBatchApplied = useRef(false);
 
     useEffect(() => {
         loadTraceabilityIndexes();
     }, []);
-
-    // Preselect a batch when the page is opened through a QR code.
-    useEffect(() => {
-        if (queryBatchApplied.current || milkBatches.length === 0) {
-            return;
-        }
-
-        const requestedBatchId = new URLSearchParams(
-            window.location.search
-        ).get("batch");
-
-        if (!requestedBatchId) {
-            queryBatchApplied.current = true;
-            return;
-        }
-
-        const matchingBatch = milkBatches.find(
-            (milk) =>
-                milk.id.toLowerCase() === requestedBatchId.toLowerCase()
-        );
-
-        if (matchingBatch) {
-            setBatchId(matchingBatch.id);
-        }
-
-        queryBatchApplied.current = true;
-    }, [milkBatches]);
 
     function showMessage(text: string, type: string) {
         setMessage(text);
@@ -198,12 +171,13 @@ export default function Traceability(_props: TraceabilityProps) {
         return `https://sepolia.etherscan.io/tx/${hash}`;
     }
 
-    // Create a shareable URL containing the milk batch ID.
+    // Create a dedicated URL for this milk batch.
     function getTraceabilityUrl() {
-        const url = new URL(window.location.href);
-        url.searchParams.set("batch", traceRecord?.milkIndex.id || "");
+        const id = traceRecord?.milkIndex.id;
 
-        return url.toString();
+        if (!id) return "";
+
+        return `${window.location.origin}/traceability/${encodeURIComponent(id)}`;
     }
 
     // Download the QR code as a PNG image.
@@ -224,7 +198,7 @@ export default function Traceability(_props: TraceabilityProps) {
         downloadLink.click();
     }
 
-    // Copy the shareable traceability URL.
+    // Copy the dedicated traceability URL.
     async function copyTraceabilityLink() {
         try {
             await navigator.clipboard.writeText(getTraceabilityUrl());
@@ -238,11 +212,14 @@ export default function Traceability(_props: TraceabilityProps) {
         }
     }
 
-    async function traceBatch(event: SubmitEvent<HTMLFormElement>) {
-        event.preventDefault();
+    async function traceBatch(
+        event?: SubmitEvent<HTMLFormElement>,
+        requestedId?: string
+    ) {
+        event?.preventDefault();
 
         try {
-            const searchId = batchId.trim();
+            const searchId = (requestedId || batchId).trim();
 
             if (!isHexString(searchId, 32)) {
                 throw new Error("Select a valid milk batch.");
@@ -411,6 +388,31 @@ export default function Traceability(_props: TraceabilityProps) {
         }
     }
 
+    // Automatically trace the batch when opening its dedicated URL.
+    useEffect(() => {
+        if (isLoading || routeBatchApplied.current) {
+            return;
+        }
+
+        const pathParts = window.location.pathname
+            .split("/")
+            .filter(Boolean);
+
+        if (
+            pathParts[0] !== "traceability" ||
+            !pathParts[1]
+        ) {
+            return;
+        }
+
+        const requestedBatchId = decodeURIComponent(pathParts[1]);
+
+        routeBatchApplied.current = true;
+        setBatchId(requestedBatchId);
+
+        traceBatch(undefined, requestedBatchId);
+    }, [isLoading, milkBatches, cheeseBatches, shipmentBatches]);
+
     const selectedMilkIndex = milkBatches.find(
         (milk) =>
             milk.id.toLowerCase() === batchId.toLowerCase()
@@ -457,7 +459,7 @@ export default function Traceability(_props: TraceabilityProps) {
                 ) : (
                     <form
                         className="management-form"
-                        onSubmit={traceBatch}
+                        onSubmit={(event) => traceBatch(event)}
                     >
                         <div className="form-group">
                             <label>Select Milk Batch</label>
@@ -528,8 +530,8 @@ export default function Traceability(_props: TraceabilityProps) {
                                 <h3>Share Product Traceability</h3>
 
                                 <p>
-                                    Scan this code to open the traceability page
-                                    with this milk batch preselected.
+                                    Scan this code to open the dedicated
+                                    traceability page for this milk batch.
                                 </p>
 
                                 <p className="trace-qr-url">
@@ -559,23 +561,22 @@ export default function Traceability(_props: TraceabilityProps) {
                                 <QRCodeCanvas
                                     ref={qrCanvasRef}
                                     value={getTraceabilityUrl()}
-                                    size={220}
+                                    size={190}
                                     level="H"
-                                    includeMargin
                                     bgColor="#ffffff"
                                     fgColor="#241d1b"
                                 />
 
-                                <span>
+                                <span className="trace-qr-caption">
                                     Scan to view product traceability
                                 </span>
                             </div>
                         </div>
 
                         <p className="trace-hint">
-                            This local link works on this computer. Other
-                            devices will need your frontend to be accessible
-                            over the local network or deployed publicly.
+                            This QR code links directly to this batch's
+                            traceability page on the deployed BlockCheese
+                            application.
                         </p>
                     </div>
 

@@ -1,5 +1,10 @@
 import { useState } from "react";
-import { BrowserProvider, Contract, isHexString } from "ethers";
+import type { SubmitEvent } from "react";
+import {
+    BrowserProvider,
+    Contract,
+    isHexString
+} from "ethers";
 
 import {
     CHEESE_PRODUCTION_ADDRESS,
@@ -53,6 +58,7 @@ export default function Cheesemaker({
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [message, setMessage] = useState("");
     const [messageType, setMessageType] = useState("");
+    const [copiedId, setCopiedId] = useState(false);
 
     const hasRole = walletRoles.includes("Cheesemaker");
     const hasAdminRole = walletRoles.includes("Admin");
@@ -61,6 +67,21 @@ export default function Cheesemaker({
     function showMessage(text: string, type: string) {
         setMessage(text);
         setMessageType(type);
+    }
+
+    async function copyCheeseId() {
+        if (!cheeseId) return;
+
+        try {
+            await navigator.clipboard.writeText(cheeseId);
+            setCopiedId(true);
+            window.setTimeout(() => setCopiedId(false), 2000);
+        } catch {
+            showMessage(
+                "Unable to copy the cheese ID. Please copy it manually.",
+                "error"
+            );
+        }
     }
 
     function validateBytes32(value: string, fieldName: string) {
@@ -134,19 +155,21 @@ export default function Cheesemaker({
             const receipt = await tx.wait();
 
             if (!receipt || receipt.status !== 1) {
-                throw new Error("Transaction was not successfully confirmed.");
+                throw new Error(
+                    "Transaction was not successfully confirmed."
+                );
             }
 
             showMessage(successMessage, "success");
-
             return tx.hash;
         } catch (error) {
-            const errorMessage =
+            showMessage(
                 error instanceof Error
                     ? error.message
-                    : "An unexpected error occurred.";
+                    : "An unexpected error occurred.",
+                "error"
+            );
 
-            showMessage(errorMessage, "error");
             return false;
         } finally {
             setIsSubmitting(false);
@@ -154,7 +177,7 @@ export default function Cheesemaker({
     }
 
     async function registerCheese(
-        event: React.SubmitEvent<HTMLFormElement>
+        event: SubmitEvent<HTMLFormElement>
     ) {
         event.preventDefault();
 
@@ -185,21 +208,23 @@ export default function Cheesemaker({
             const quantity = Number(quantityKg);
 
             if (!Number.isSafeInteger(quantity) || quantity <= 0) {
-                throw new Error("Quantity must be a positive whole number.");
+                throw new Error(
+                    "Quantity must be a positive whole number."
+                );
             }
 
             setIsSubmitting(true);
             setMessage("");
+            setCopiedId(false);
 
-            // 1. Generate a unique cheese batch ID.
-
-            showMessage("Generating a unique cheese batch ID...", "success");
+            showMessage(
+                "Generating a unique cheese batch ID...",
+                "success"
+            );
 
             const idResponse = await fetch(
                 `${API_BASE_URL}/api/ids/cheese`,
-                {
-                    method: "POST"
-                }
+                { method: "POST" }
             );
 
             const idData =
@@ -207,21 +232,19 @@ export default function Cheesemaker({
 
             if (!idResponse.ok || !idData.success || !idData.id) {
                 throw new Error(
-                    idData.message || "Unable to generate a cheese batch ID."
+                    idData.message ||
+                    "Unable to generate a cheese batch ID."
                 );
             }
 
             generatedCheeseId = idData.id;
-
             validateBytes32(generatedCheeseId, "Generated cheese ID");
-
             setCheeseId(generatedCheeseId);
 
-            // 2. Register cheese production on the blockchain.
+            const provider = new BrowserProvider(
+                window.ethereum as any
+            );
 
-            const contract = await getContract(true);
-
-            const provider = new BrowserProvider(window.ethereum as any);
             const signer = await provider.getSigner();
             const signerAddress = await signer.getAddress();
 
@@ -230,6 +253,12 @@ export default function Cheesemaker({
                     "The connected MetaMask account has changed. Please reconnect your wallet."
                 );
             }
+
+            const contract = new Contract(
+                CHEESE_PRODUCTION_ADDRESS,
+                CHEESE_PRODUCTION_ABI,
+                signer
+            );
 
             showMessage(
                 "Please confirm the cheese production transaction in MetaMask...",
@@ -256,8 +285,6 @@ export default function Cheesemaker({
                 throw new Error("Blockchain transaction failed.");
             }
 
-            // 3. Save the confirmed cheese batch to SQLite.
-
             showMessage(
                 "Blockchain confirmed. Saving cheese batch to the database...",
                 "success"
@@ -273,7 +300,7 @@ export default function Cheesemaker({
                     body: JSON.stringify({
                         id: generatedCheeseId,
                         milkBatchId,
-                        cheesemakerAddress: account,
+                        cheesemakerAddress: signerAddress,
                         cheeseType: cheeseType.trim(),
                         quantity,
                         transactionHash
@@ -291,18 +318,14 @@ export default function Cheesemaker({
                 );
             }
 
-            // 4. Complete registration.
-
             showMessage(
                 `Cheese batch successfully registered!\nBatch ID: ${generatedCheeseId}`,
                 "success"
             );
 
-            setCheeseId("");
             setMilkBatchId("");
             setCheeseType("");
             setQuantityKg("");
-
         } catch (error) {
             console.error("Cheese registration failed:", error);
 
@@ -313,7 +336,9 @@ export default function Cheesemaker({
 
             if (transactionHash) {
                 showMessage(
-                    `The cheese batch was registered on the blockchain, but its database record could not be saved.\n\nCheese ID: ${generatedCheeseId}\nTransaction: ${transactionHash}\n\nError: ${errorMessage}`,
+                    `The cheese batch was registered on the blockchain, 
+                    but its database record could not be saved.\n\nCheese ID: ${generatedCheeseId}\n
+                    Transaction: ${transactionHash}\n\nError: ${errorMessage}`,
                     "error"
                 );
             } else {
@@ -325,7 +350,7 @@ export default function Cheesemaker({
     }
 
     async function lookupCheese(
-        event: React.SubmitEvent<HTMLFormElement>
+        event: SubmitEvent<HTMLFormElement>
     ) {
         event.preventDefault();
 
@@ -355,7 +380,7 @@ export default function Cheesemaker({
     }
 
     async function startAging(
-        event: React.SubmitEvent<HTMLFormElement>
+        event: SubmitEvent<HTMLFormElement>
     ) {
         event.preventDefault();
 
@@ -382,14 +407,16 @@ export default function Cheesemaker({
             }
         } catch (error) {
             showMessage(
-                error instanceof Error ? error.message : "Invalid form data.",
+                error instanceof Error
+                    ? error.message
+                    : "Invalid form data.",
                 "error"
             );
         }
     }
 
     async function updateStorage(
-        event: React.SubmitEvent<HTMLFormElement>
+        event: SubmitEvent<HTMLFormElement>
     ) {
         event.preventDefault();
 
@@ -429,14 +456,16 @@ export default function Cheesemaker({
             }
         } catch (error) {
             showMessage(
-                error instanceof Error ? error.message : "Invalid form data.",
+                error instanceof Error
+                    ? error.message
+                    : "Invalid form data.",
                 "error"
             );
         }
     }
 
     async function completeAging(
-        event: React.SubmitEvent<HTMLFormElement>
+        event: SubmitEvent<HTMLFormElement>
     ) {
         event.preventDefault();
 
@@ -454,14 +483,16 @@ export default function Cheesemaker({
             }
         } catch (error) {
             showMessage(
-                error instanceof Error ? error.message : "Invalid form data.",
+                error instanceof Error
+                    ? error.message
+                    : "Invalid form data.",
                 "error"
             );
         }
     }
 
     async function skipAgingForTesting(
-        event: React.SubmitEvent<HTMLFormElement>
+        event: SubmitEvent<HTMLFormElement>
     ) {
         event.preventDefault();
 
@@ -480,13 +511,27 @@ export default function Cheesemaker({
             }
         } catch (error) {
             showMessage(
-                error instanceof Error ? error.message : "Invalid form data.",
+                error instanceof Error
+                    ? error.message
+                    : "Invalid form data.",
                 "error"
             );
         }
     }
 
-    if (!account) {
+    if (!account || !isSepolia || !hasPageAccess) {
+        const title = !account
+            ? "Wallet Not Connected"
+            : !isSepolia
+                ? "Incorrect Network"
+                : "Access Restricted";
+
+        const description = !account
+            ? "Connect your MetaMask wallet to access cheesemaker functions."
+            : !isSepolia
+                ? "Switch your wallet to the Sepolia test network."
+                : "Your connected wallet does not have the Cheesemaker or Admin role.";
+
         return (
             <section className="content">
                 <div className="content-heading">
@@ -496,47 +541,8 @@ export default function Cheesemaker({
                 </div>
 
                 <div className="panel placeholder-panel">
-                    <h3>Wallet Not Connected</h3>
-                    <p>
-                        Connect your MetaMask wallet to access cheesemaker functions.
-                    </p>
-                </div>
-            </section>
-        );
-    }
-
-    if (!isSepolia) {
-        return (
-            <section className="content">
-                <div className="content-heading">
-                    <span className="eyebrow">CHEESE PRODUCTION</span>
-                    <h1>Cheesemaker</h1>
-                    <p>Manage cheese production and ageing.</p>
-                </div>
-
-                <div className="panel placeholder-panel">
-                    <h3>Incorrect Network</h3>
-                    <p>Switch your wallet to the Sepolia test network.</p>
-                </div>
-            </section>
-        );
-    }
-
-    if (!hasPageAccess) {
-        return (
-            <section className="content">
-                <div className="content-heading">
-                    <span className="eyebrow">CHEESE PRODUCTION</span>
-                    <h1>Cheesemaker</h1>
-                    <p>Manage cheese production and ageing.</p>
-                </div>
-
-                <div className="panel placeholder-panel">
-                    <h3>Access Restricted</h3>
-                    <p>
-                        Your connected wallet does not have the Cheesemaker
-                        or Admin role.
-                    </p>
+                    <h3>{title}</h3>
+                    <p>{description}</p>
                 </div>
             </section>
         );
@@ -573,18 +579,34 @@ export default function Cheesemaker({
                             </div>
                         </div>
 
-                        <form className="management-form" onSubmit={registerCheese}>
+                        <form
+                            className="management-form"
+                            onSubmit={registerCheese}
+                        >
                             <div className="form-group">
                                 <label>Cheese Batch ID</label>
-                                <input
-                                    type="text"
-                                    value={cheeseId}
-                                    placeholder="Automatically generated during registration"
-                                    readOnly
-                                />
+
+                                <div className="generated-id-field">
+                                    <input
+                                        type="text"
+                                        value={cheeseId}
+                                        placeholder="Automatically generated during registration"
+                                        readOnly
+                                    />
+
+                                    <button
+                                        type="button"
+                                        className="copy-button"
+                                        onClick={copyCheeseId}
+                                        disabled={!cheeseId}
+                                    >
+                                        {copiedId ? "Copied" : "Copy"}
+                                    </button>
+                                </div>
+
                                 <small>
                                     A unique 32-byte hexadecimal ID will be
-                                    generated automatically.
+                                    generated automatically. It cannot be edited.
                                 </small>
                             </div>
 
@@ -593,7 +615,9 @@ export default function Cheesemaker({
                                 <input
                                     type="text"
                                     value={milkBatchId}
-                                    onChange={(e) => setMilkBatchId(e.target.value)}
+                                    onChange={(event) =>
+                                        setMilkBatchId(event.target.value)
+                                    }
                                     placeholder="0x..."
                                     required
                                 />
@@ -605,7 +629,9 @@ export default function Cheesemaker({
                                 <input
                                     type="text"
                                     value={cheeseType}
-                                    onChange={(e) => setCheeseType(e.target.value)}
+                                    onChange={(event) =>
+                                        setCheeseType(event.target.value)
+                                    }
                                     placeholder="e.g. Cheddar"
                                     required
                                 />
@@ -618,7 +644,9 @@ export default function Cheesemaker({
                                     min="1"
                                     step="1"
                                     value={quantityKg}
-                                    onChange={(e) => setQuantityKg(e.target.value)}
+                                    onChange={(event) =>
+                                        setQuantityKg(event.target.value)
+                                    }
                                     placeholder="e.g. 50"
                                     required
                                 />
@@ -644,13 +672,18 @@ export default function Cheesemaker({
                             </div>
                         </div>
 
-                        <form className="management-form" onSubmit={lookupCheese}>
+                        <form
+                            className="management-form"
+                            onSubmit={lookupCheese}
+                        >
                             <div className="form-group">
                                 <label>Cheese Batch ID</label>
                                 <input
                                     type="text"
                                     value={lookupId}
-                                    onChange={(e) => setLookupId(e.target.value)}
+                                    onChange={(event) =>
+                                        setLookupId(event.target.value)
+                                    }
                                     placeholder="0x..."
                                     required
                                 />
@@ -690,13 +723,18 @@ export default function Cheesemaker({
                             </div>
                         </div>
 
-                        <form className="management-form" onSubmit={startAging}>
+                        <form
+                            className="management-form"
+                            onSubmit={startAging}
+                        >
                             <div className="form-group">
                                 <label>Cheese Batch ID</label>
                                 <input
                                     type="text"
                                     value={agingCheeseId}
-                                    onChange={(e) => setAgingCheeseId(e.target.value)}
+                                    onChange={(event) =>
+                                        setAgingCheeseId(event.target.value)
+                                    }
                                     placeholder="0x..."
                                     required
                                 />
@@ -709,7 +747,9 @@ export default function Cheesemaker({
                                     min="1"
                                     step="1"
                                     value={durationDays}
-                                    onChange={(e) => setDurationDays(e.target.value)}
+                                    onChange={(event) =>
+                                        setDurationDays(event.target.value)
+                                    }
                                     placeholder="e.g. 90"
                                     required
                                 />
@@ -733,13 +773,18 @@ export default function Cheesemaker({
                             </div>
                         </div>
 
-                        <form className="management-form" onSubmit={updateStorage}>
+                        <form
+                            className="management-form"
+                            onSubmit={updateStorage}
+                        >
                             <div className="form-group">
                                 <label>Cheese Batch ID</label>
                                 <input
                                     type="text"
                                     value={storageCheeseId}
-                                    onChange={(e) => setStorageCheeseId(e.target.value)}
+                                    onChange={(event) =>
+                                        setStorageCheeseId(event.target.value)
+                                    }
                                     placeholder="0x..."
                                     required
                                 />
@@ -751,7 +796,9 @@ export default function Cheesemaker({
                                     type="number"
                                     step="1"
                                     value={temperature}
-                                    onChange={(e) => setTemperature(e.target.value)}
+                                    onChange={(event) =>
+                                        setTemperature(event.target.value)
+                                    }
                                     placeholder="Temperature value"
                                     required
                                 />
@@ -764,7 +811,9 @@ export default function Cheesemaker({
                                     min="0"
                                     step="1"
                                     value={humidity}
-                                    onChange={(e) => setHumidity(e.target.value)}
+                                    onChange={(event) =>
+                                        setHumidity(event.target.value)
+                                    }
                                     placeholder="Humidity value"
                                     required
                                 />
@@ -788,13 +837,18 @@ export default function Cheesemaker({
                             </div>
                         </div>
 
-                        <form className="management-form" onSubmit={completeAging}>
+                        <form
+                            className="management-form"
+                            onSubmit={completeAging}
+                        >
                             <div className="form-group">
                                 <label>Cheese Batch ID</label>
                                 <input
                                     type="text"
                                     value={completionCheeseId}
-                                    onChange={(e) => setCompletionCheeseId(e.target.value)}
+                                    onChange={(event) =>
+                                        setCompletionCheeseId(event.target.value)
+                                    }
                                     placeholder="0x..."
                                     required
                                 />
@@ -836,7 +890,9 @@ export default function Cheesemaker({
                             <input
                                 type="text"
                                 value={testingCheeseId}
-                                onChange={(e) => setTestingCheeseId(e.target.value)}
+                                onChange={(event) =>
+                                    setTestingCheeseId(event.target.value)
+                                }
                                 placeholder="0x..."
                                 required
                             />
@@ -847,7 +903,9 @@ export default function Cheesemaker({
                             className="submit-button"
                             disabled={isSubmitting}
                         >
-                            {isSubmitting ? "Processing..." : "Skip Ageing (Testing)"}
+                            {isSubmitting
+                                ? "Processing..."
+                                : "Skip Ageing (Testing)"}
                         </button>
                     </form>
                 </div>
