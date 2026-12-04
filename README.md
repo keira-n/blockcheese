@@ -5,3 +5,5 @@ This project showcases a Hardhat 3 project using `mocha` for tests and the `ethe
 ## Project Overview
 
 Init commit, nothing yet
+
+Hosted on Cloudflare Pages @ https://blockcheese.pages.dev/
