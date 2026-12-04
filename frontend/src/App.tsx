@@ -21,6 +21,7 @@ import Cheesemaker from "./pages/Cheesemaker";
 import Distributor from "./pages/Distributor";
 import Retailer from "./pages/Retailer";
 import Traceability from "./pages/Traceability";
+import CompanyProfiles from "./pages/CompanyProfiles";
 
 interface EthereumProvider {
     request: (args: {
@@ -47,11 +48,19 @@ declare global {
 
 const SEPOLIA_CHAIN_HEX = "0xaa36a7";
 
-// Identify whether the current URL is a Traceability route.
+// Identify the page from the current URL.
 function getPageFromUrl() {
-    return window.location.pathname.startsWith("/traceability")
-        ? "Traceability"
-        : "Dashboard";
+    const path = window.location.pathname;
+
+    if (path.startsWith("/traceability")) {
+        return "Traceability";
+    }
+
+    if (path.startsWith("/company-profile")) {
+        return "Company Profile";
+    }
+
+    return "Dashboard";
 }
 
 function App() {
@@ -85,10 +94,13 @@ function App() {
 
         setActivePage(nextPage);
 
-        const nextPath =
-            nextPage === "Traceability"
-                ? "/traceability"
-                : "/";
+        let nextPath = "/";
+
+        if (nextPage === "Traceability") {
+            nextPath = "/traceability";
+        } else if (nextPage === "Company Profile") {
+            nextPath = "/company-profile";
+        }
 
         if (window.location.pathname !== nextPath) {
             window.history.pushState({}, "", nextPath);
@@ -487,6 +499,11 @@ function App() {
                             account={account}
                             isSepolia={isSepolia}
                             walletRoles={walletRoles}
+                        />
+                    ) : activePage === "Company Profile" ? (
+                        <CompanyProfiles
+                            account={account}
+                            isSepolia={isSepolia}
                         />
                     ) : (
                         <PlaceholderPage activePage={activePage} />
